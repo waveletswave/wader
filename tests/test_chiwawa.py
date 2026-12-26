@@ -27,7 +27,7 @@ def test_original_network_passes_topology_rules(chiwawa_input, chiwawa_workdir):
     assert res["DHSVM-NET-004"].metrics["links"] == 493
     [outlet] = res["DHSVM-NET-006"].metrics["outlets"]
     assert outlet["segment"] == 494 and outlet["distance_cells"] == 0.0
-    assert outlet["direct_inflows"] == 2
+    assert outlet["direct_inflows"] == 2 and outlet["share_of_channel_length"] == 1.0
     # As distributed, the case fails two rules: its outlet is written as -1 (a warning)
     # and its output directory does not exist (an error). Both are tested below.
     failing = {r.rule.id for r in report.results if r.outcome != Outcome.PASS}
@@ -145,6 +145,15 @@ def test_mutations_are_caught(chiwawa_input, chiwawa_workdir, short_tmp, name):
         assert res["DHSVM-NET-004"].metrics["uphill"] >= 40
         [outlet] = res["DHSVM-NET-006"].metrics["outlets"]
         assert outlet["distance_cells"] > 400
+    if name == "cut-main-stem":
+        # the part above the cut is the main one now, 0.9 km from the mouth
+        assert res["DHSVM-NET-004"].outcome == res["DHSVM-NET-005"].outcome == Outcome.PASS
+        main, mouth = res["DHSVM-NET-006"].metrics["outlets"]
+        assert (main["segment"], mouth["segment"]) == (492, 494)
+        assert main["share_of_channel_length"] == pytest.approx(0.95, abs=0.005)
+        assert main["distance_km"] == pytest.approx(0.88, abs=0.01)
+        assert [f.severity for f in res["DHSVM-NET-006"].findings] == [Severity.ERROR,
+                                                                       Severity.WARNING]
     if name == "jump":
         assert res["DHSVM-NET-004"].outcome == Outcome.PASS
         assert res["DHSVM-NET-006"].outcome == Outcome.PASS
