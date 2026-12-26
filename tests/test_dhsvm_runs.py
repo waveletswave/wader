@@ -6,7 +6,8 @@ experimental evidence (status ``verified-experiment``) that the rules cite. The 
 group runs five days (to 10/06/1970-00) and backs DHSVM-NET-004/005/006/013; the second
 runs two days (to 10/03/1970-00), or stops at start-up, and backs DHSVM-NET-001/003/007/
 010/012 and DHSVM-MAP-001; the third does the same for DHSVM-MAP-002/003, DHSVM-STA-001 and
-DHSVM-RUN-002. The last tests record upstream behaviour that no rule uses yet.
+DHSVM-RUN-002, and the fourth for DHSVM-SOIL-001/002/003 and DHSVM-NET-008. The last tests
+record upstream behaviour that no rule uses yet.
 """
 
 from __future__ import annotations
@@ -183,6 +184,8 @@ STOPS = {
     "unknown-veg-class": (255, "veg value 2 out of range"),
     "unknown-soil-class": (32, "Unknown soil type in file"),
     "shallow-soil": (255, "Soil depth is 0.400000, Root depth is 0.400000"),
+    "field-capacity-above-porosity": (
+        11, "Soil Porosity, Field Capacity, Wilting Point mismatch:  LOAMY SAND"),
     "truncate-state": (2, "Error while reading file"),
     "missing-output-dir": (3, "Cannot open file: no-such-directory/Aggregated.Values"),
 }
@@ -545,12 +548,139 @@ def test_output_directory_without_a_slash(case, short_baseline, dhsvm_bin, tmp_p
         "Streamflow.Only"]
 
 
+# ====================================================================================
+# The soil: what DHSVM does with the tables and maps that SOIL-001, SOIL-002, SOIL-003 and
+# NET-008 report. All of these runs but the first group end with exit status 0.
+# ====================================================================================
+def soil(key: str, text: str) -> dict:
+    return {("SOILS", key): text}
+
+
+@pytest.mark.parametrize(("key", "text", "status", "message"), [
+    ("Porosity 1", ".47 .47", 51, "Key not found or invalid entry: POROSITY 1"),
+    ("Porosity 1", ".47 .47 .47 .47", 51, "Key not found or invalid entry: POROSITY 1"),
+    ("Soil Description 1", "", 51, "Key not found or invalid entry: SOIL DESCRIPTION 1"),
+    ("Number of Soil Types", "0", 8, "No types defined in file"),
+    ("Number of Soil Layers 1", "-1", 1, "Cannot allocate enough memory in function"),
+    ("Wilting Point 1", ".067 .067 .17", 11, "Field Capacity, Wilting Point mismatch"),
+])
+def test_dhsvm_stops_on_soil_entries(key, text, status, message, case, dhsvm_bin, tmp_path):
+    got = run_any(variant(case, tmp_path / "v", values=soil(key, text)), "pytest-soil-entry",
+                  dhsvm_bin)
+    assert got["exit_code"] == status and message in got["log"], got["log"][-500:]
+
+
+def test_porosity_equal_to_field_capacity_gives_nan(case, short_baseline, dhsvm_bin, tmp_path):
+    mutated, _ = mutate_case(case, "porosity-at-field-capacity", tmp_path / "mut")
+    got = run_any(mutated, "pytest-equal-porosity", dhsvm_bin)
+    assert got["exit_code"] == 0 and not got["problems"]
+    assert got["warning_lines"] == short_baseline["warning_lines"]
+    # the only trace: DHSVM prints a water table depth of NaN, for many cells and steps
+    assert got["log"].count("TableDepth = ") > 1000 and "nan" in got["log"]
+    assert "TableDepth = " not in short_baseline["log"]
+
+
+@pytest.mark.parametrize(("key", "text"), [
+    ("Maximum Infiltration 1", "-6.0e-5"),
+    ("Lateral Conductivity 1", "-.0001848"),
+    ("Porosity 1", "nan nan nan"),
+])
+def test_impossible_soil_values_run_to_the_end(key, text, case, short_baseline, dhsvm_bin,
+                                               tmp_path):
+    got = run_any(variant(case, tmp_path / "v", values=soil(key, text)), "pytest-impossible",
+                  dhsvm_bin)
+    assert got["exit_code"] == 0 and "END OF MODEL RUN" in got["log"]
+    if key.startswith("Maximum"):
+        q0 = short_baseline["mean_flow_m3_per_step"]["Chiwawa"]
+        assert got["mean_flow_m3_per_step"]["Chiwawa"] > 100 * q0
+    elif key.startswith("Lateral"):
+        assert abs(got["mass_error_mm"]) > 10 * abs(short_baseline["mass_error_mm"])
+    else:
+        assert math.isnan(got["mass_error_mm"])
+
+
+def test_a_soil_table_in_other_units_goes_unnoticed(case, short_baseline, dhsvm_bin, tmp_path):
+    mutated, _ = mutate_case(case, "soil-table-units", tmp_path / "mut")
+    got = run_any(mutated, "pytest-soil-units", dhsvm_bin)
+    assert got["exit_code"] == 0 and not got["problems"]
+    assert got["warning_lines"] == short_baseline["warning_lines"]
+    assert got["outputs"]["Aggregated.Values"] != short_baseline["outputs"]["Aggregated.Values"]
+
+
+def test_thermal_properties_are_not_used(case, short_baseline, dhsvm_bin, tmp_path):
+    assert not case.flag("Sensible Heat Flux")
+    values = {**soil("Bulk Density 1", "1.52 1.52 1.52"),  # g/cm3
+              **soil("Thermal Conductivity 1", "0 0 0"), **soil("Thermal Capacity 1", "0 0 0")}
+    got = run_any(variant(case, tmp_path / "v", values=values), "pytest-thermal", dhsvm_bin)
+    assert got["exit_code"] == 0 and got["outputs"] == short_baseline["outputs"]
+
+
+def test_a_soil_layer_without_a_root_zone_gives_nan(case, dhsvm_bin, short_tmp):
+    mutated, _ = mutate_case(case, "extra-soil-layer", short_tmp / "mut")
+    got = run_any(mutated, "pytest-soil4", dhsvm_bin)
+    assert got["exit_code"] == 0 and "END OF MODEL RUN" in got["log"]
+    assert math.isnan(got["mass_error_mm"])
+
+
+def test_a_root_zone_without_a_soil_layer_goes_unnoticed(case, short_baseline, dhsvm_bin,
+                                                        short_tmp):
+    mutated, _ = mutate_case(case, "missing-soil-layer", short_tmp / "mut")
+    got = run_any(mutated, "pytest-soil2layers", dhsvm_bin)
+    assert got["exit_code"] == 0 and not got["problems"]
+    assert got["warning_lines"] == short_baseline["warning_lines"]
+    assert got["outputs"]["Mass.Balance"] != short_baseline["outputs"]["Mass.Balance"]
+
+
+def test_a_soil_depth_of_nan_gives_nan(case, short_baseline, dhsvm_bin, tmp_path):
+    mutated, _ = mutate_case(case, "nan-soil-depth", tmp_path / "mut")
+    got = run_any(mutated, "pytest-nan-depth", dhsvm_bin)
+    assert got["exit_code"] == 0 and "END OF MODEL RUN" in got["log"]
+    assert got["warning_lines"] == short_baseline["warning_lines"]
+    assert math.isnan(got["mass_error_mm"])
+    # outside the basin NaN changes nothing
+    depth = case.soil_depth.astype("<f4")
+    depth[~case.mask] = np.nan
+    got = run_any(variant(case, tmp_path / "v", {SOIL_DEPTH: depth.tobytes()}),
+                  "pytest-nan-outside", dhsvm_bin)
+    assert got["exit_code"] == 0 and got["outputs"] == short_baseline["outputs"]
+
+
+def test_a_soil_depth_in_centimetres_goes_unnoticed(case, short_baseline, dhsvm_bin, tmp_path):
+    mutated, _ = mutate_case(case, "soil-depth-cm", tmp_path / "mut")
+    got = run_any(mutated, "pytest-depth-cm", dhsvm_bin)
+    assert got["exit_code"] == 0 and not got["problems"]
+    assert got["warning_lines"] == short_baseline["warning_lines"]
+    assert got["outputs"]["Streamflow.Only"] != short_baseline["outputs"]["Streamflow.Only"]
+
+
+def test_a_cut_deeper_than_the_soil_is_replaced(case, short_baseline, dhsvm_bin, tmp_path):
+    mutated, m = mutate_case(case, "deep-cut", tmp_path / "mut")
+    got = run_any(mutated, "pytest-deep-cut", dhsvm_bin)
+    assert got["exit_code"] == 0 and not got["problems"]
+    new = DhsvmCase(mutated, case.workdir).stream_map
+    soil_depth = case.soil_depth[new.row, new.col].astype("f4")
+    deeper = np.flatnonzero(new.cut_height.astype("f4") > soil_depth)
+    message = "warning overriding cut depths with 0.95 soil depth"
+    assert got["log"].count(message) == len(deeper) > 100 and f"{len(deeper)} " in m.changes[0]
+    assert message not in short_baseline["log"]
+    # DHSVM ran 0.95 x soil depth: writing that number instead gives the same output
+    lines = list(new.lines)
+    for k in deeper:
+        i = int(new.lineno[k]) - 1
+        lines[i] = replace_token(lines[i], 4, f"{float(np.float32(soil_depth[k] * 0.95)):.9g}")
+    same = run_any(variant(case, tmp_path / "v", {STREAM_MAP: "\n".join(lines)}),
+                   "pytest-cut095", dhsvm_bin)
+    assert message not in same["log"] and same["outputs"] == got["outputs"]
+
+
 def test_every_mutation_has_a_dhsvm_experiment():
     runs = {"reverse-network", "jump", "force-wire",
             "cut-main-stem",  # these four: test_dhsvm_runs_mutants_without_complaint
             "negative-outlet",  # Chiwawa as shipped: test_negative_outlet_is_read_as_segment_1
             "cycle", "zero-length-record", "placeholder-classes", "float64-dem",
-            "wide-channel", "nodata-soil", "state-extra-layer", "output-no-slash"}
+            "wide-channel", "nodata-soil", "state-extra-layer", "output-no-slash",
+            "porosity-at-field-capacity", "soil-table-units", "extra-soil-layer",
+            "missing-soil-layer", "nan-soil-depth", "soil-depth-cm", "deep-cut"}
     assert runs | set(STOPS) == set(MUTATIONS)
 
 

@@ -1,9 +1,11 @@
-"""NET-012 on the synthetic case: the area of the channel against the area of its cell."""
+"""NET-008 and NET-012 on the synthetic case: the depth of the channel against the soil of
+its cell, and its area against the area of the cell."""
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
-from conftest import CELL, SEGMENTS, make_synthetic_case, map_text
+from conftest import CELL, NCOLS, NROWS, SEGMENTS, SOIL_DEPTH, make_synthetic_case, map_text
 
 from wader.core import Outcome, Severity
 from wader.models import dhsvm
@@ -19,12 +21,52 @@ def work(tmp_path):
     return tmp_path
 
 
-def check(work):
-    return dhsvm.check(work / "INPUT.synthetic", work, rules=["NET-012"]).results[0]
+def check(work, rule="NET-012"):
+    return dhsvm.check(work / "INPUT.synthetic", work, rules=[rule]).results[0]
 
 
-def record(row, col, segment, length, width):
-    return f"{col} {row} {segment} {length} 0.5 {width} 180.0\n"
+def record(row, col, segment, length, width, cut=0.5):
+    return f"{col} {row} {segment} {length} {cut} {width} 180.0\n"
+
+
+# ------------------------------------------------------------------ NET-008
+def test_channels_that_end_in_the_soil(work):
+    res = check(work, "NET-008")
+    assert res.outcome == Outcome.PASS and not res.findings
+    assert res.metrics["records"] == RECORDS and res.metrics["max_ratio"] == pytest.approx(1 / 3)
+    assert "the median cut is 33% of the soil depth" in res.summary
+
+
+def test_a_cut_deeper_than_the_soil(work):
+    path = work / "input" / "stream.map.dat"
+    path.write_text(map_text() + record(8, 6, 3, 30.0, 2.0, cut=SOIL_DEPTH))
+    assert check(work, "NET-008").outcome == Outcome.PASS  # DHSVM keeps a cut as deep as the soil
+    path.write_text(map_text() + record(8, 6, 3, 30.0, 2.0, cut=1.5001)
+                    + record(9, 6, 5, 30.0, 2.0, cut=4.5))
+    res = check(work, "NET-008")
+    (f,) = res.findings
+    assert (f.severity, res.rule.level) == (Severity.WARNING, "L1")
+    n = len(map_text().splitlines())
+    assert f.where == {"n_records": 2, "lines": [n + 2, n + 1], "segments": [3, 5]}  # worst first
+    assert f.values["max_ratio"] == pytest.approx(3) and f"2 of {RECORDS + 2}" in f.message
+    assert f"up to 3 times (line {n + 2}: 4.5 m in 1.5 m of soil)" in f.message
+
+
+def test_cuts_that_other_rules_report_do_not_count(work):
+    path = work / "input" / "stream.map.dat"
+    path.write_text(map_text() + record(0, 0, 1, 30.0, 2.0, cut=9))  # outside the basin
+    depth = np.full((NROWS, NCOLS), SOIL_DEPTH, dtype="<f4")
+    depth[8, 6], depth[9, 6] = -9999, np.nan  # NET-007 and SOIL-003
+    depth.tofile(work / "input" / "soild.bin")
+    res = check(work, "NET-008")
+    assert res.outcome == Outcome.PASS and res.metrics["deeper_than_soil"] == 0
+    depth[:] = -9999
+    depth.tofile(work / "input" / "soild.bin")
+    res = check(work, "NET-008")
+    assert res.outcome == Outcome.SKIP and "SOIL-003" in res.summary
+
+
+# ------------------------------------------------------------------ NET-012
 
 
 def test_a_channel_much_smaller_than_its_cell(work):
