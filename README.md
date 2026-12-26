@@ -18,8 +18,8 @@ relies on, with a source location in
 that behaviour was verified in the source, verified by running DHSVM, reported
 by others, or not yet verified.
 
-Status: pre-alpha (milestone M1 in progress). Fourteen rules so far, for the stream network
-files, the binary maps, the model state and the output directory; see below.
+Status: pre-alpha. Eighteen rules so far, for the stream network files, the binary maps, the
+soil, the model state and the output directory; see below.
 
 ## Install
 
@@ -56,10 +56,14 @@ Exit codes: 0 no error findings, 1 error findings (`--strict`: warnings too),
 | DHSVM-NET-005 | Linked segments touch in `stream.map.dat` (gap <= 1.5 cells) | L1 | `jump` |
 | DHSVM-NET-006 | The outlet that drains most of the channel network lies at the lowest place of the basin's edge (within 3 cells or 300 m); other outlets drain at most 1% of the channel length; no outlet receives more than 7 segments directly | L1 | `reverse-network`, `cut-main-stem`, `force-wire` |
 | DHSVM-NET-007 | DHSVM accepts every stream map record (inside the grid, known segment, no negative value, no negative soil depth in its cell) and uses it (inside the basin mask); no in-basin cell has a channel length of 0; every segment has a record | L0/L1 | `map-swap-row-col`, `zero-length-record` |
+| DHSVM-NET-008 | No channel is cut deeper than the soil of its cell. DHSVM replaces such a cut height by 0.95 x soil depth and does not say where | L1 | `deep-cut` |
 | DHSVM-NET-010 | Every class a segment uses is defined, with width, bank height and Manning's n above 0; bank height and Manning's n are plausible for the size of the streams that use the class, and the class file is not PNNL's template with its placeholders | L0/L1/L2 | `missing-class`, `placeholder-classes` |
 | DHSVM-NET-012 | In every cell the channel (cut width x length, added up over the records) is smaller than the cell. Otherwise the soil beside it gets an area of zero or less | L1 | `wide-channel` |
 | DHSVM-NET-013 | The outlet ID is written so DHSVM reads it as an outlet (DHSVM reads `-1` as segment `1`) | L1 | `negative-outlet` |
 | DHSVM-RUN-002 | The output directory exists before the run (DHSVM does not create it and stops after reading all its input), and `Output Directory` ends with `/` (otherwise the output lands next to the directory) | L0/L1 | `missing-output-dir`, `output-no-slash` |
+| DHSVM-SOIL-001 | DHSVM accepts the soil table: every entry is there, with one number per layer, and porosity >= field capacity >= wilting point. The porosity is not equal to the field capacity, no value is impossible, and the values are plausible in the units DHSVM wants (m/s, m, kg/m3, Brooks-Corey lambda) | L0/L1/L2 | `field-capacity-above-porosity`, `porosity-at-field-capacity`, `soil-table-units` |
+| DHSVM-SOIL-002 | Every cell's soil class has as many layers as its vegetation class has root zones. DHSVM does not compare the two | L1 | `extra-soil-layer`, `missing-soil-layer` |
+| DHSVM-SOIL-003 | Every basin cell has a soil depth (no NaN, which DHSVM accepts), and it is a plausible number of metres | L1/L2 | `nan-soil-depth`, `soil-depth-cm` |
 | DHSVM-STA-001 | The interception, snow and soil state files that DHSVM restores at start-up exist under the names it builds and hold exactly the data sets it reads for the setup's canopy and soil layers. A short file stops DHSVM; a long one is read without a message, with variables taken from the wrong data sets | L0/L1 | `truncate-state`, `state-extra-layer` |
 
 Levels: L0 = DHSVM stops with an error; L1 = DHSVM accepts the input but results
@@ -82,6 +86,12 @@ DHSVM `e6f333d` on the Chiwawa case with one thing changed
 | Class bank heights are PNNL's template placeholders (0.03-0.10 m) | exit 0; the hydrograph changes. Class widths, in contrast, are never used | NET-010 |
 | An outlet ID is written as 65539 | exit 0; read as segment 3 | NET-003 |
 | The soil state file is written for one more soil layer (two data sets too many) | exit 0, no message; soil temperatures are read as surface water, and the first outlet flows are over 100 times larger | STA-001 |
+| The field capacity of the soil equals its porosity | exit 0, same warnings; the water table depth is NaN and lateral flow stops. In a run over one year, made by hand, the outlet loses 18% of its flow, and 99% from November to March | SOIL-001 |
+| The soil has four layers, the vegetation three root zones | exit 0; the mass balance error is NaN | SOIL-002 |
+| The soil has two layers, the vegetation three root zones | exit 0, same warnings, small mass balance error. In a run over one year, made by hand, the outlet loses 13% of its flow, and 97% from November to March | SOIL-002 |
+| Nine basin cells have a soil depth of NaN | exit 0, same warnings; the mass balance error is NaN. The hydrograph does not show it: in a run over one year, made by hand, the outlet flow is 0.02% lower | SOIL-003 |
+| The soil depth is in centimetres | exit 0, same warnings, small mass balance error. In a run over one year, made by hand, the outlet loses 92% of its flow | SOIL-003 |
+| The cut heights of the main stem are twice the soil depth | exit 0; the output is the same, byte for byte, as with 0.95 x soil depth in the file | NET-008 |
 | `Output Directory` lacks its final `/` | exit 0; the output is written next to the directory, as `outputStreamflow.Only` and so on | RUN-002 |
 
 wader also reports two things in the Chiwawa test case as distributed. Its

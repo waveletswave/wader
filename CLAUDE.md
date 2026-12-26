@@ -51,7 +51,7 @@ independent of every generator, so that its verdicts can be trusted.
 - **Relative paths:** paths in a DHSVM INPUT file resolve against the directory
   DHSVM is started from, not against the INPUT file's directory.
 - **Rule IDs:** `DHSVM-<GROUP>-<NNN>`, where GROUP is one of CFG, MAP, NET,
-  STA, MET or RUN. Keep the numbering of the brief's rule table.
+  SOIL, STA, MET or RUN. Keep the numbering of the brief's rule table.
 - **Levels and severities:**
   - L0: DHSVM stops with an error.
   - L1: DHSVM accepts the input, but the results are wrong, the input is
@@ -62,7 +62,8 @@ independent of every generator, so that its verdicts can be trusted.
   then every finding states its own level (`Finding.level`).
 - **One rule owns one defect.** NET-001, NET-007 and NET-010 each cover one
   channel file (network, map, classes) and report everything that makes DHSVM
-  reject that file, table errors included; NET-003 covers the links. Do not
+  reject that file, table errors included; NET-003 covers the links. SOIL-001
+  does the same for the soil table. Do not
   report the same defect from two rules; raise `NotApplicable` and name the
   rule that owns it.
 - **Say what DHSVM does, and show it.** A finding says what DHSVM does with
@@ -110,8 +111,9 @@ src/wader/models/dhsvm/      config.py  INPUT parser (DHSVM semantics), dates
                              case.py    a setup as DHSVM sees it (paths, grid, maps, tables, period)
                              maps.py    which binary maps and state files DHSVM reads, and how many bytes
                              met.py     gridded-met file selection (InitGridMet port)
-                             rules/     net.py (NET-*), channel.py (NET-012), map.py (MAP-*),
-                                        sta.py (STA-*), run.py (RUN-*)
+                             rules/     net.py (NET-*), channel.py (NET-008, NET-012),
+                                        map.py (MAP-*), soil.py (SOIL-*), sta.py (STA-*),
+                                        run.py (RUN-*)
                              mutate.py  error-injection operators
 src/wader/cli.py             wader check | rules | mutate | mutations
 cases/chiwawa/               fetch.py (sparse checkout), run.py (DHSVM run)
