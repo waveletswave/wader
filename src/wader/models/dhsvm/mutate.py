@@ -288,6 +288,48 @@ def force_wire(case: DhsvmCase, params: dict) -> Mutated:
     return _finish(case, MUTATIONS["force-wire"][0], new_down, changes)
 
 
+def _upstream_length(case: DhsvmCase, children: dict[int, list[int]], root: int) -> float:
+    """Channel length of the tree that drains through ``root`` (itself included)."""
+    return sum(case.network.by_id()[s].length for s in _path_lengths(case, children, root))
+
+
+@_operator(MutationInfo(
+    name="cut-main-stem",
+    title="Cut the main stem above the outlet",
+    targets=("DHSVM-NET-006",),
+    description=(
+        "Follow the main stem up from the outlet, at each confluence into the tributary with "
+        "the most channel length, to the first segment whose cells are all more than "
+        "`distance_cells` (default 5) away from the lowest cell of the outlet segment, and "
+        "make that segment an outlet. The network then leaves the basin in two places. A "
+        "generator does this when it routes on a DEM clipped to the basin and the river "
+        "touches the basin's edge above its mouth. Orders are recomputed."
+    ),
+    dhsvm="runs to the end without an error; the outlet hydrograph loses the flow from above "
+          "the cut, and the network's total outflow stays the same",
+))
+def cut_main_stem(case: DhsvmCase, params: dict) -> Mutated:
+    away = float(params.get("distance_cells", 5))
+    down, children, main = _tree(case)
+    if main not in case.cells:
+        raise MutationError(f"outlet segment {main} has no stream-map cells")
+    oc = case.cells[main]
+    mouth = oc[int(case.dem[oc[:, 0], oc[:, 1]].argmin())]
+    seg = main
+    while children[seg]:
+        seg = max(children[seg], key=lambda c: (_upstream_length(case, children, c), -c))
+        if seg in case.cells and np.sqrt(((case.cells[seg] - mouth) ** 2).sum(1)).min() > away:
+            break
+    else:
+        raise MutationError(f"no main-stem segment lies more than {away:g} cells from the outlet")
+    new_down = dict(down)
+    new_down[seg] = None
+    part = _upstream_length(case, children, seg) / _upstream_length(case, children, main)
+    return _finish(case, MUTATIONS["cut-main-stem"][0], new_down,
+                   [f"segment {seg}: drains to {down[seg]} -> outside ({part:.0%} of the channel "
+                    "length lies above the cut)"])
+
+
 @_operator(MutationInfo(
     name="negative-outlet",
     title="Write the basin outlet as -1",
