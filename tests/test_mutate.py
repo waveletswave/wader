@@ -151,6 +151,42 @@ def test_shallow_soil_changes_the_given_number_of_basin_cells(synthetic, tmp_pat
         mutate_case(case, "shallow-soil", tmp_path / "x", {"cells": NROWS * NCOLS})
 
 
+def test_class_mutations_change_the_cells_they_name(synthetic, tmp_path):
+    path, work = synthetic
+    case = DhsvmCase(path, work)
+    for kind, section, key, top in (("veg", "VEGETATION", "Vegetation Map File", 2),
+                                    ("soil", "SOILS", "Soil Map File", 1)):
+        old = np.fromfile(case.path(section, key), dtype="u1")
+
+        def new(name, params=None, entry=(section, key)):
+            mutated, m = mutate_case(case, name, tmp_path / "mut", params)
+            return np.fromfile(DhsvmCase(mutated, work).path(*entry), dtype="u1"), m
+
+        classes, m = new(f"nodata-{kind}")
+        assert (classes[~case.mask.ravel()] == 0).all()
+        assert (classes == old)[case.mask.ravel()].all() and "4 cells" in m.changes[0]
+        for params, value, n in ((None, top + 1, 9), ({"value": 0, "cells": 3}, 0, 3)):
+            classes, m = new(f"unknown-{kind}-class", params)
+            changed = np.flatnonzero(classes != old)
+            assert len(changed) == n and case.mask.ravel()[changed].all()
+            assert set(classes[changed]) == {value} and f"class {value}" in m.changes[0]
+        for bad in (1, 256, -1):
+            with pytest.raises(MutationError, match="not a value"):
+                new(f"unknown-{kind}-class", {"value": bad})
+        with pytest.raises(MutationError, match="cannot change"):
+            new(f"unknown-{kind}-class", {"cells": NROWS * NCOLS})
+
+
+def test_nodata_mutations_need_cells_outside_the_basin(synthetic, tmp_path):
+    path, work = synthetic
+    mutated, _ = mutate_case(DhsvmCase(path, work), "nodata-veg", tmp_path / "once")
+    with pytest.raises(MutationError, match="already holds 0"):
+        mutate_case(DhsvmCase(mutated, work), "nodata-veg", tmp_path / "twice")
+    np.ones(NROWS * NCOLS, dtype="u1").tofile(work / "input" / "mask.bin")
+    with pytest.raises(MutationError, match="whole grid"):
+        mutate_case(DhsvmCase(path, work), "nodata-soil", tmp_path / "full")
+
+
 def test_state_mutants_bring_their_own_state_directory(synthetic, short_tmp):
     path, work = synthetic
     case = DhsvmCase(path, work)
