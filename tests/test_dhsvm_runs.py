@@ -5,7 +5,7 @@ Every run uses the Chiwawa case and differs from it in one thing. The tests are 
 experimental evidence (status ``verified-experiment``) that the rules cite. The first
 group runs five days (to 10/06/1970-00) and backs DHSVM-NET-004/005/006/013; the second
 runs two days (to 10/03/1970-00), or stops at start-up, and backs DHSVM-NET-001/003/007/
-010 and DHSVM-MAP-001; the third does the same for DHSVM-MAP-003, DHSVM-STA-001 and
+010 and DHSVM-MAP-001; the third does the same for DHSVM-MAP-002/003, DHSVM-STA-001 and
 DHSVM-RUN-002. The last tests record upstream behaviour that no rule uses yet.
 """
 
@@ -102,7 +102,18 @@ NETWORK = ("ROUTING", "Stream Network File")
 STREAM_MAP = ("ROUTING", "Stream Map File")
 CLASSES = ("ROUTING", "Stream Class File")
 SOIL_DEPTH = ("SOILS", "Soil Depth File")
+SOIL_TYPE = ("SOILS", "Soil Map File")
+VEG_TYPE = ("VEGETATION", "Vegetation Map File")
 READ_ERROR = "Error reading input in file"  # ReportError 5 (ReportError.c:28)
+# A run on Chiwawa needs much less. With an undefined class DHSVM reads the size of an array
+# from arbitrary memory, and without a limit it can use up the memory of the machine.
+MEMORY_LIMIT = 2 * 2**30
+
+
+def limit_memory() -> None:
+    import resource  # POSIX only
+
+    resource.setrlimit(resource.RLIMIT_AS, (MEMORY_LIMIT, MEMORY_LIMIT))
 
 
 def run_any(input_path: Path, name: str, dhsvm_bin: Path, end: str = SHORT_END,
@@ -113,6 +124,7 @@ def run_any(input_path: Path, name: str, dhsvm_bin: Path, end: str = SHORT_END,
         [sys.executable, str(RUN), "--input", str(input_path), "--name", name, "--end", end,
          "--dhsvm", str(dhsvm_bin), *(["--keep-output"] if keep_output else [])],
         capture_output=True, text=True,
+        preexec_fn=limit_memory if sys.platform == "linux" else None,
     )
     work = chiwawa_dir() / "run" / name
     summary = json.loads((work / "summary.json").read_text())
@@ -165,6 +177,9 @@ STOPS = {
     "map-swap-row-col": (5, "bad coordinates"),
     "missing-class": (5, "segment 1: channel class 19 not found"),
     "truncate-map": (2, "Error while reading file"),
+    "nodata-veg": (1, "Cannot allocate enough memory in function: InitVegMap"),
+    "unknown-veg-class": (255, "veg value 2 out of range"),
+    "unknown-soil-class": (32, "Unknown soil type in file"),
     "shallow-soil": (255, "Soil depth is 0.400000, Root depth is 0.400000"),
     "truncate-state": (2, "Error while reading file"),
     "missing-output-dir": (3, "Cannot open file: no-such-directory/Aggregated.Values"),
@@ -174,6 +189,8 @@ KEEP_OUTPUT = {"missing-output-dir"}  # mutants of the Output Directory entry it
 
 @pytest.mark.parametrize("mutation", sorted(STOPS))
 def test_dhsvm_stops_on_mutant(mutation, case, dhsvm_bin, short_tmp):
+    if mutation == "nodata-veg" and sys.platform != "linux":
+        pytest.skip("needs a limit on the memory DHSVM can take")
     status, message = STOPS[mutation]
     mutated, _ = mutate_case(case, mutation, short_tmp / "mut")
     got = run_any(mutated, f"pytest-{mutation}", dhsvm_bin,
@@ -342,12 +359,57 @@ def test_chiwawa_canopy_gap_map_is_too_short(case, dhsvm_bin, tmp_path):
 
 
 # ====================================================================================
-# Root depth, state files and the output directory: what DHSVM does with the inputs that
-# MAP-003, STA-001 and RUN-002 report.
+# Class values, root depth, state files and the output directory: what DHSVM does with the
+# inputs that MAP-002, MAP-003, STA-001 and RUN-002 report.
 # ====================================================================================
 OUTPUT_DIR = ("OUTPUT", "Output Directory")
 STATE_DIR = ("OUTPUT", "Initial State Directory")
 STAMP = "10.01.1970.00.00.00"  # Model Start of the case, as in its state file names
+
+
+def with_class(classes: np.ndarray, where: np.ndarray, value: int) -> bytes:
+    new = classes.copy()
+    new[where] = value
+    return new.tobytes()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs a limit on DHSVM's memory")
+def test_vegetation_classes_that_are_not_in_the_table(case, short_baseline, dhsvm_bin, tmp_path):
+    """DHSVM reads the canopy layers of an unknown class from memory outside the table."""
+    assert case.n_veg_types == 1
+    no_memory = "Cannot allocate enough memory in function: InitVegMap"
+    mutated, _ = mutate_case(case, "unknown-veg-class", tmp_path / "a", {"value": 0})
+    got = run_any(mutated, "pytest-veg0", dhsvm_bin)
+    assert got["exit_code"] == 1 and no_memory in got["log"]  # CheckOut is never reached
+    # class 2, outside the basin only: whatever lies behind the table decides. The run stops
+    # as above, or it goes on and nobody notices
+    got = run_any(variant(case, tmp_path / "b",
+                          {VEG_TYPE: with_class(case.veg_type, ~case.mask, 2)}),
+                  "pytest-veg2", dhsvm_bin)
+    if got["exit_code"] != 0:
+        assert got["exit_code"] == 1 and no_memory in got["log"]
+    else:
+        assert got["outputs"] == short_baseline["outputs"]
+
+
+def test_soil_class_0_outside_the_basin_changes_nothing(case, short_baseline, dhsvm_bin,
+                                                        tmp_path):
+    mutated, m = mutate_case(case, "nodata-soil", tmp_path / "mut")
+    assert "72454 cells" in m.changes[0]
+    got = run_any(mutated, "pytest-nodata-soil", dhsvm_bin)
+    assert got["exit_code"] == 0 and got["outputs"] == short_baseline["outputs"]
+
+
+def test_soil_classes_that_are_not_in_the_table(case, dhsvm_bin, tmp_path):
+    assert case.n_soil_types == 1
+    mutated, _ = mutate_case(case, "unknown-soil-class", tmp_path / "a", {"value": 0})
+    got = run_any(mutated, "pytest-soil0", dhsvm_bin)
+    assert got["exit_code"] == 255 and "soil value 0 out of range" in got["log"]
+    # a class above the number of types stops DHSVM outside the basin too
+    got = run_any(variant(case, tmp_path / "b",
+                          {SOIL_TYPE: with_class(case.soil_type, ~case.mask, 2)}),
+                  "pytest-soil2", dhsvm_bin)
+    assert got["exit_code"] == 32 and "Unknown soil type in file" in got["log"]
 
 
 def test_soil_one_step_deeper_than_the_roots_is_accepted(case, dhsvm_bin, tmp_path):
@@ -464,7 +526,7 @@ def test_every_mutation_has_a_dhsvm_experiment():
     runs = {"reverse-network", "jump", "force-wire",  # test_dhsvm_runs_mutants_without_complaint
             "negative-outlet",  # Chiwawa as shipped: test_negative_outlet_is_read_as_segment_1
             "cycle", "zero-length-record", "placeholder-classes", "float64-dem",
-            "state-extra-layer", "output-no-slash"}
+            "nodata-soil", "state-extra-layer", "output-no-slash"}
     assert runs | set(STOPS) == set(MUTATIONS)
 
 

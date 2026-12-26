@@ -41,6 +41,8 @@ STREAM_MAP = ("ROUTING", "Stream Map File")
 CLASSES = ("ROUTING", "Stream Class File")
 DEM = ("TERRAIN", "DEM File")
 SOIL_DEPTH = ("SOILS", "Soil Depth File")
+SOIL_TYPE = ("SOILS", "Soil Map File")
+VEG_TYPE = ("VEGETATION", "Vegetation Map File")
 OUTPUT_DIRECTORY = ("OUTPUT", "Output Directory")
 
 # DHSVM builds state file names in char[NAMESIZE + 1] (InitModelState.c:57; settings.h:94).
@@ -576,6 +578,104 @@ def shallow_soil(case: DhsvmCase, params: dict) -> Mutated:
                    [f"soil depth ({path.name}): {n} basin cells from row {row}, column {col} "
                     "set to the total root depth of their vegetation class "
                     f"({float(totals[veg[row, col]]):.6g} m there)"])
+
+
+def _nodata_outside(case: DhsvmCase, name: str, kind: str, entry: tuple[str, str],
+                    classes: np.ndarray) -> Mutated:
+    """Class 0 in every cell outside the basin."""
+    outside = ~case.mask
+    if not outside.any():
+        raise MutationError("the basin covers the whole grid")
+    if not classes[outside].any():
+        raise MutationError(f"the {kind} map already holds 0 outside the basin")
+    new = classes.copy()
+    new[outside] = 0
+    return Mutated(MUTATIONS[name][0], {entry: new.tobytes()},
+                   [f"{kind} type ({case.path(*entry).name}): the {int(outside.sum())} cells "
+                    "outside the basin set to 0"])
+
+
+def _unknown_class(case: DhsvmCase, params: dict, name: str, kind: str,
+                   entry: tuple[str, str], classes: np.ndarray, n_types: int) -> Mutated:
+    """A class number that the table does not define, in a few cells in the middle of the
+    basin."""
+    n = int(params.get("cells", 9))
+    value = int(params.get("value", n_types + 1))
+    if not 0 <= value <= 255 or 1 <= value <= n_types:
+        raise MutationError(f"{value} is not a value of the map outside 1 to {n_types}")
+    cells = np.argwhere(case.mask)
+    if n < 1 or len(cells) < n:
+        raise MutationError(f"the basin has {len(cells)} cells; cannot change {n}")
+    first = (len(cells) - n) // 2
+    new = classes.copy()
+    for row, col in cells[first:first + n]:
+        new[row, col] = value
+    row, col = (int(v) for v in cells[first])
+    return Mutated(MUTATIONS[name][0], {entry: new.tobytes()},
+                   [f"{kind} type ({case.path(*entry).name}): {n} basin cells from row {row}, "
+                    f"column {col} set to class {value}; the table has {n_types}"])
+
+
+@_operator(MutationInfo(
+    name="nodata-veg",
+    title="Write vegetation class 0 outside the basin",
+    targets=("DHSVM-MAP-002",),
+    description=(
+        "Set the vegetation class of every cell outside the basin mask to 0, as in a map "
+        "that was clipped to the basin and holds 0 where it has no data."
+    ),
+    dhsvm="stops at start-up without naming the map: 'Cannot allocate enough memory in "
+          "function: InitVegMap', exit 1; if nothing limits its memory, it can use up the "
+          "machine's first",
+))
+def nodata_veg(case: DhsvmCase, params: dict) -> Mutated:
+    return _nodata_outside(case, "nodata-veg", "vegetation", VEG_TYPE, case.veg_type)
+
+
+@_operator(MutationInfo(
+    name="nodata-soil",
+    title="Write soil class 0 outside the basin",
+    targets=("DHSVM-MAP-002",),
+    description=(
+        "Set the soil class of every cell outside the basin mask to 0, as in a map that was "
+        "clipped to the basin and holds 0 where it has no data."
+    ),
+    dhsvm="runs to the end with the same output; it reads the conductivity of these cells "
+          "from memory outside the soil table, but uses it nowhere",
+))
+def nodata_soil(case: DhsvmCase, params: dict) -> Mutated:
+    return _nodata_outside(case, "nodata-soil", "soil", SOIL_TYPE, case.soil_type)
+
+
+@_operator(MutationInfo(
+    name="unknown-veg-class",
+    title="Give a few basin cells a vegetation class that is not in the table",
+    targets=("DHSVM-MAP-002",),
+    description=(
+        "Set the vegetation class of a few basin cells (9, or `cells`) to one more than the "
+        "number of vegetation types, or to `value`, as when a land cover class of the map "
+        "has no entry in the table."
+    ),
+    dhsvm="stops before it reads the network: 'veg value N out of range', exit 255",
+))
+def unknown_veg_class(case: DhsvmCase, params: dict) -> Mutated:
+    return _unknown_class(case, params, "unknown-veg-class", "vegetation", VEG_TYPE,
+                          case.veg_type, case.n_veg_types)
+
+
+@_operator(MutationInfo(
+    name="unknown-soil-class",
+    title="Give a few basin cells a soil class that is not in the table",
+    targets=("DHSVM-MAP-002",),
+    description=(
+        "Set the soil class of a few basin cells (9, or `cells`) to one more than the number "
+        "of soil types, or to `value`."
+    ),
+    dhsvm="stops when it reads the map: 'Unknown soil type in file', exit 32",
+))
+def unknown_soil_class(case: DhsvmCase, params: dict) -> Mutated:
+    return _unknown_class(case, params, "unknown-soil-class", "soil", SOIL_TYPE,
+                          case.soil_type, case.n_soil_types)
 
 
 _STATE_KINDS = {"canopy interception state": "Interception", "snow state": "Snow",

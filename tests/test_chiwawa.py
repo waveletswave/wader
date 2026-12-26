@@ -88,8 +88,15 @@ def test_outlet_written_as_zero_passes_net013(chiwawa_input, chiwawa_workdir, tm
     assert {r.outcome for r in report.results} == {Outcome.PASS}, report.to_text()
 
 
-def test_original_case_passes_the_soil_depth_and_state_rules(chiwawa_input, chiwawa_workdir):
+def test_original_case_passes_the_class_soil_depth_and_state_rules(chiwawa_input,
+                                                                   chiwawa_workdir):
     res = by_id(dhsvm.check(chiwawa_input, chiwawa_workdir))
+    classes = res["DHSVM-MAP-002"]
+    assert classes.outcome == Outcome.PASS and not classes.findings, classes.summary
+    # one class each, and both maps hold it outside the basin too
+    for kind in ("vegetation", "soil"):
+        assert classes.metrics[kind]["basin_cells_by_class"] == {1: 55046}
+        assert classes.metrics[kind]["other_cells_by_class"] == {1: 72454}
     soil = res["DHSVM-MAP-003"]
     assert soil.outcome == Outcome.PASS and not soil.findings, soil.summary
     # one vegetation class, root zones of 0.06 + 0.13 + 0.21 m; the shallowest soil is 0.97 m

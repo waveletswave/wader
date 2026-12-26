@@ -1,8 +1,9 @@
 # Reference cases
 
 Reference data are fetched from upstream into a local cache and never committed
-(`${WADER_CACHE:-~/.cache/wader}/cases/`). The DHSVM-PNNL repository has no
-license file, so its redistribution terms are unclear.
+(`${WADER_CACHE:-~/.cache/wader}/cases/`). The pinned commit of DHSVM-PNNL has
+no license file, and the license that upstream added on 2026-12-19 does not
+mention the data of the test cases, so their redistribution terms are unclear.
 
 ## chiwawa
 

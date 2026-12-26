@@ -21,6 +21,7 @@ from wader.models.dhsvm.io import (
     DEM_DTYPE,
     MASK_DTYPE,
     SOIL_DEPTH_DTYPE,
+    SOIL_TYPE_DTYPE,
     VEG_TYPE_DTYPE,
     MapReadError,
     StreamClasses,
@@ -152,6 +153,28 @@ class DhsvmCase:
         return m.data.astype("float64")
 
     @cached_property
+    def soil_type(self) -> np.ndarray:
+        """Soil class of each cell (Soil.Type, VarID.c:56-57; InitTerrainMaps.c:218-237)."""
+        self._require_bin()
+        g = self.grid
+        with self._guard("soil type"):
+            m = read_bin_map(self.path("SOILS", "Soil Map File"), g.nrows, g.ncols,
+                             SOIL_TYPE_DTYPE)
+        return m.data
+
+    @cached_property
+    def n_soil_types(self) -> int:
+        """Number of classes in the [SOILS] table (InitTables.c:104-108)."""
+        with self._guard("[SOILS]"):
+            return self.config.get_int("SOILS", "Number of Soil Types")
+
+    @cached_property
+    def n_veg_types(self) -> int:
+        """Number of classes in the [VEGETATION] table (InitTables.c:312-316)."""
+        with self._guard("[VEGETATION]"):
+            return self.config.get_int("VEGETATION", "Number of Vegetation Types")
+
+    @cached_property
     def veg_type(self) -> np.ndarray:
         """Vegetation class of each cell (Veg.Type, VarID.c:61-63;
         InitTerrainMaps.c:570-575)."""
@@ -167,10 +190,8 @@ class DhsvmCase:
         """The classes of the [VEGETATION] table: canopy layers and root zones
         (InitTables.c:314-316, 353-378, 583-585; CheckOut.c:81-84)."""
         cfg = self.config
-        with self._guard("[VEGETATION]"):
-            n_types = cfg.get_int("VEGETATION", "Number of Vegetation Types")
         out = []
-        for i in range(1, n_types + 1):
+        for i in range(1, self.n_veg_types + 1):
             with self._guard(f"[VEGETATION] class {i}"):
                 layers = 0
                 for key in ("Overstory Present", "Understory Present"):

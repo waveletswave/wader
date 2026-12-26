@@ -18,7 +18,7 @@ relies on, with a source location in
 that behaviour was verified in the source, verified by running DHSVM, reported
 by others, or not yet verified.
 
-Status: pre-alpha (milestone M1 in progress). Twelve rules so far, for the stream network
+Status: pre-alpha (milestone M1 in progress). Thirteen rules so far, for the stream network
 files, the binary maps, the model state and the output directory; see below.
 
 ## Install
@@ -48,6 +48,7 @@ Exit codes: 0 no error findings, 1 error findings (`--strict`: warnings too),
 | ID | What it checks | Level | Caught mutations |
 |---|---|---|---|
 | DHSVM-MAP-001 | Every binary map DHSVM reads exists and holds exactly rows x columns x data sets values of its number type. A short file stops DHSVM; a long one is read without a message, as different numbers | L0/L1 | `truncate-map`, `float64-dem` |
+| DHSVM-MAP-002 | Every cell of the grid has a class of the vegetation table and one of the soil table. In the basin any other number stops DHSVM. It also looks up the cells outside the basin: a map that holds 0 there makes it read memory outside the table | L0/L1 | `nodata-veg`, `nodata-soil`, `unknown-veg-class`, `unknown-soil-class` |
 | DHSVM-MAP-003 | In every basin cell the soil is deeper than the total root depth of the cell's vegetation class; otherwise DHSVM stops before it reads the network | L0 | `shallow-soil` |
 | DHSVM-NET-001 | DHSVM accepts every stream network record: readable fields; ID and order of at least 1; slope and length above 0; IDs unique and at most 65535 | L0/L1 | `zero-slope` |
 | DHSVM-NET-003 | Every positive outlet ID names a segment; the links form no cycle; some segment leaves the network | L0/L1 | `dangling-outlet`, `cycle` |
@@ -74,6 +75,7 @@ DHSVM `e6f333d` on the Chiwawa case with one thing changed
 | A segment drains into its own tributary (a cycle) | exit 0, same warnings and mass balance error; the outlet loses over 99% of its flow | NET-003 |
 | One stream map record has length 0 | exit 0; the outlet hydrograph is NaN | NET-007 |
 | The DEM is written as 8-byte floats | no read error; stops at the first time step with an unrelated error 47 | MAP-001 |
+| The vegetation map holds 0 outside the basin | stops with "Cannot allocate enough memory in function: InitVegMap", or first uses up the memory of the machine; nothing points to the map | MAP-002 |
 | Class bank heights are PNNL's template placeholders (0.03-0.10 m) | exit 0; the hydrograph changes. Class widths, in contrast, are never used | NET-010 |
 | An outlet ID is written as 65539 | exit 0; read as segment 3 | NET-003 |
 | The soil state file is written for one more soil layer (two data sets too many) | exit 0, no message; soil temperatures are read as surface water, and the first outlet flows are over 100 times larger | STA-001 |
@@ -86,9 +88,10 @@ reads all the input and then stops until someone creates it (RUN-002).
 
 ## Reference cases and data
 
-Reference data are not redistributed: the DHSVM-PNNL repository has no license
-file. Scripts fetch what is needed from upstream into a local cache
-(`${WADER_CACHE:-~/.cache/wader}`):
+Reference data are not redistributed: DHSVM-PNNL has no license file at the
+commit used here, and the license that upstream added on 2026-12-19 does not
+mention the test cases. Scripts fetch what is needed from upstream into a local
+cache (`${WADER_CACHE:-~/.cache/wader}`):
 
 ```bash
 scripts/build_dhsvm.sh                 # serial DHSVM at e6f333d -> ~/.cache/wader/dhsvm/e6f333d/bin/DHSVM
