@@ -115,6 +115,20 @@ def test_record_mutations_touch_one_field(synthetic, tmp_path):
     assert (sm.row == case.stream_map.row).all() and (sm.col == case.stream_map.col).all()
 
 
+def test_wide_channel_changes_only_the_width(synthetic, tmp_path):
+    path, work = synthetic
+    case = DhsvmCase(path, work)
+    mutate_case(case, "wide-channel", tmp_path / "mut", {"share": 2})
+    old, new = case.stream_map, read_stream_map(tmp_path / "mut" / "stream.map.dat")
+    stem = np.isin(old.segment, [2, 3, 5])
+    assert (new.cut_width[stem] == 60.0).all()  # 60 m x 30 m in a cell of 900 m2
+    assert (new.cut_width[~stem] == old.cut_width[~stem]).all()
+    for column in ("row", "col", "segment", "length", "cut_height"):
+        assert (getattr(new, column) == getattr(old, column)).all()
+    with pytest.raises(MutationError, match="not above 0"):
+        mutate_case(case, "wide-channel", tmp_path / "x", {"share": 0})
+
+
 def test_map_swap_row_col(synthetic, tmp_path):
     path, work = synthetic
     case = DhsvmCase(path, work)
