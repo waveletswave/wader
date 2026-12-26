@@ -896,6 +896,9 @@ def check_net_007(case: DhsvmCase, params: dict) -> CheckOutput:
 
 
 # ------------------------------------------------------------------ NET-010
+# bank heights of PNNL's class template (channelclass.py:35-124)
+_TEMPLATE_BANK_HEIGHTS = (0.03, 0.05, 0.1)
+
 NET_010 = RuleInfo(
     id="DHSVM-NET-010",
     title="Channel classes exist and have usable values",
@@ -907,11 +910,19 @@ NET_010 = RuleInfo(
         "(L0). Class IDs must be unique and at most 65535 (L1). DHSVM routes a segment "
         "with a constant velocity that it computes from the segment's slope, the class's "
         "Manning's n and a flow depth of 0.75 x the class's bank height; it never uses the "
-        "class width. A bank height below min_bank_height_m or above max_bank_height_m, or "
-        "a Manning's n outside min_manning_n..max_manning_n, in a class that segments use "
-        "is therefore reported as implausible (L2, warning). These four bounds are wader "
-        "defaults, not DHSVM limits; the lower bank-height bound lies above the 0.03-0.10 m "
-        "placeholders of PNNL's class template."
+        "class width. Bank heights and Manning's n that are implausible for the segments that "
+        "use them are therefore reported (L2, warning): a bank height above "
+        "max_bank_height_m, a Manning's n outside min_manning_n..max_manning_n, and a bank "
+        "height that is too small for the size of the stream. The smallest one that passes is "
+        "min_bank_height_100km_m x (km / 100)^(1/3), where km is the channel length that "
+        "drains through the segment, itself included: 0.07 m at 10 km, 0.15 m at 100 km and "
+        "0.32 m at 1000 km. That is less than the lowest of the regional curves below as long "
+        "as there are at most 8 km of channel per km2. Segments that drain less than "
+        "small_stream_km of channel are not judged, because that curve has no data for them: "
+        "small headwaters may well have banks of a few centimetres. If every class in use has "
+        "a bank height of 0.03, 0.05 or 0.10 m, the class file is reported as PNNL's template "
+        "with its placeholders, whatever the size of the streams. These bounds are wader "
+        "defaults, not DHSVM limits."
     ),
     evidence=(
         Evidence(
@@ -938,6 +949,15 @@ NET_010 = RuleInfo(
             "DHSVM-PNNL@e6f333d CreateStreamNetwork_PythonV/channelclass.py:1-14, 35-124; "
             "DHSVM/amlscripts/createstreamnetwork.aml:317-420",
         ),
+        Evidence(
+            "Bankfull depth grows with drainage area. Of seven curves for the United States "
+            "(the whole country and six physiographic divisions) the lowest is that of the "
+            "Intermontane Plateau, 0.07 x A^0.329 with A in km2 and the depth in m. Its data "
+            "start at 9.4 km2. It gives 0.03 m at 0.1 km2 (extrapolated) and 0.19 m at 20 km2; "
+            "the others give 0.11-0.25 m and 0.45-0.67 m.",
+            Status.REPORTED,
+            "Bieger et al. (2015), Table 3, doi:10.1111/jawr.12282",
+        ),
         _TABLE_ERRORS,
         _EXIT_5,
         Evidence(
@@ -960,16 +980,35 @@ NET_010 = RuleInfo(
         _SHORT_IDS,
     ),
     mutations=("missing-class", "placeholder-classes"),
-    params={"min_bank_height_m": 0.15, "max_bank_height_m": 20.0,
+    params={"min_bank_height_100km_m": 0.15, "small_stream_km": 10.0,
+            "max_bank_height_m": 20.0,
             "min_manning_n": 0.01, "max_manning_n": 0.5},
 )
+
+
+def _upstream_km(case: DhsvmCase) -> dict[int, float]:
+    """Channel length that drains through each segment, itself included, in km. Segments on
+    a cycle, and those below one, get only a part (DHSVM-NET-003 reports cycles)."""
+    down = {s: d for s, d in _down(case).items() if d is not None}
+    km = {i: max(s.length, 0.0) / 1000.0 for i, s in case.network.by_id().items()}
+    waiting = Counter(down.values())
+    todo = [s for s in km if not waiting[s]]
+    for s in todo:  # grows: a segment follows once all its tributaries are in
+        d = down.get(s)
+        if d in km:  # NET-003 reports outlet IDs that name no segment
+            km[d] += km[s]
+            waiting[d] -= 1
+            if not waiting[d]:
+                todo.append(d)
+    return km
 
 
 @register(MODEL, NET_010)
 def check_net_010(case: DhsvmCase, params: dict) -> CheckOutput:
     table, net = case.classes, case.network
     by_id = table.by_id()
-    lo_h, hi_h = float(params["min_bank_height_m"]), float(params["max_bank_height_m"])
+    lo_h, hi_h = float(params["min_bank_height_100km_m"]), float(params["max_bank_height_m"])
+    small_km = float(params["small_stream_km"])
     lo_n, hi_n = float(params["min_manning_n"]), float(params["max_manning_n"])
     findings = _table_error_findings(NET_010.id, table.notes, "class file")
     findings += _ignored_field_findings(NET_010.id, table.notes)
@@ -1008,6 +1047,22 @@ def check_net_010(case: DhsvmCase, params: dict) -> CheckOutput:
     users: dict[int, list[int]] = defaultdict(list)
     for s in net.segments:
         users[s.cls].append(s.id)
+    in_use = [by_id[cid] for cid in sorted(users) if cid in by_id and by_id[cid].bank_height > 0]
+    placeholders = {as_c_float(h) for h in _TEMPLATE_BANK_HEIGHTS}
+    template = bool(in_use) and all(as_c_float(c.bank_height) in placeholders for c in in_use)
+    if template:
+        found = sorted({c.bank_height for c in in_use})
+        texts = [f"{h:g}" for h in found]
+        n_segments = sum(len(users[c.id]) for c in in_use)
+        findings.append(Finding(
+            NET_010.id, Severity.WARNING,
+            f"every class in use ({len(in_use)}, for {n_segments} segments) has a bank height "
+            f"of {', '.join(texts[:-1])}{' or ' if texts[1:] else ''}{texts[-1]} m. These are "
+            "the placeholders of PNNL's class template, which must be replaced by hand. DHSVM "
+            "takes 0.75 x bank height as the flow depth that sets the routing velocity",
+            where={"classes": [c.id for c in in_use]},
+            values={"bank_heights_m": found, "segments": n_segments}, level="L2"))
+    upstream = _upstream_km(case)
     missing = 0
     used = []
     for cid, segs in sorted(users.items()):
@@ -1031,17 +1086,23 @@ def check_net_010(case: DhsvmCase, params: dict) -> CheckOutput:
             continue
         used.append(c)
         where = {"class": cid, "line": c.lineno}
-        if 0 < c.bank_height < lo_h or c.bank_height > hi_h:
-            side = (f"below {lo_h:g} m; PNNL's class template carries 0.03-0.10 m as "
-                    "placeholders" if c.bank_height < lo_h else
-                    f"above {hi_h:g} m")
+        smallest = {s: lo_h * (upstream[s] / 100.0) ** (1 / 3) for s in segs
+                    if upstream[s] >= small_km and not template}
+        shallow = [s for s in smallest if 0 < c.bank_height < smallest[s]]
+        side = f"above {hi_h:g} m" if c.bank_height > hi_h else ""
+        if shallow:
+            most = max(shallow, key=lambda s: (smallest[s], -s))
+            side = (f"too small for {len(shallow)} of them: segment {most} drains "
+                    f"{upstream[most]:.3g} km of channel, for which wader expects "
+                    f"{smallest[most]:.2g} m or more")
+        if side:
             findings.append(Finding(
                 NET_010.id, Severity.WARNING,
                 f"class {cid} (line {c.lineno}, used by {len(segs)} segment(s)): bank height "
                 f"{c.bank_height:g} m is {side}. DHSVM takes 0.75 x bank height as the flow "
                 "depth that sets the routing velocity of these segments",
-                where=where, values={"bank_height_m": c.bank_height, "segments": len(segs)},
-                level="L2"))
+                where=where, values={"bank_height_m": c.bank_height, "segments": len(segs),
+                                     "too_small_for": len(shallow)}, level="L2"))
         if 0 < c.friction < lo_n or c.friction > hi_n:
             findings.append(Finding(
                 NET_010.id, Severity.WARNING,
