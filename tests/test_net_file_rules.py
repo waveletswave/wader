@@ -20,6 +20,7 @@ from conftest import (
 
 from wader.core import Outcome, Severity
 from wader.models import dhsvm
+from wader.models.dhsvm.io import replace_token
 
 NET_RULES = ("DHSVM-NET-001", "DHSVM-NET-003", "DHSVM-NET-004", "DHSVM-NET-005",
              "DHSVM-NET-006", "DHSVM-NET-007", "DHSVM-NET-010", "DHSVM-NET-013")
@@ -273,18 +274,63 @@ def test_net010_class_ids(work):
     assert res.metrics["bank_height_m"] == [0.5, 0.5]  # the first definition of class 1
 
 
-def test_net010_implausible_values_in_classes_that_are_used(work):
-    write(work, "stream.class.dat", "\n".join([
-        "1 0.5 0.10 0.045",  # PNNL template placeholders, used by every segment
-        "2 0.5 0.03 0.9",  # not used by any segment: not reported
-    ]) + "\n")
-    res = check(work, "NET-010")
-    [w] = warnings(res)
-    assert w.level == "L2" and w.where == {"class": 1, "line": 1}
-    assert w.values == {"bank_height_m": 0.1, "segments": 6}
-    assert "0.03-0.10 m as placeholders" in w.message
-    assert check(work, "NET-010", min_bank_height_m="0.05").outcome == Outcome.PASS
+def use_class(work, cls, segments):
+    """Give some segments of the synthetic network another class than 1."""
+    lines = network_text(DOWN, ORDER).splitlines()
+    for k, line in enumerate(lines):
+        if line.split()[0] in {str(s) for s in segments}:
+            lines[k] = replace_token(line, 4, str(cls))
+    write(work, "stream.network.dat", "\n".join(lines) + "\n")
 
+
+def test_net010_the_placeholders_of_the_pnnl_template(work):
+    write(work, "stream.class.dat", "\n".join([
+        "1 0.5 0.10 0.045",
+        "2 0.5 0.03 0.045",
+        "3 9.0 1.50 0.9",  # not used by any segment: does not count
+    ]) + "\n")
+    [w] = warnings(check(work, "NET-010"))
+    assert w.level == "L2" and w.where == {"classes": [1]}
+    assert w.values == {"bank_heights_m": [0.1], "segments": 6}
+    assert "bank height of 0.1 m. These are the placeholders" in w.message
+    use_class(work, 2, [1, 2])
+    [w] = warnings(check(work, "NET-010"))  # one warning for the file, not one per class
+    assert w.where == {"classes": [1, 2]} and "0.03 or 0.1 m" in w.message
+    # with another depth among the classes in use it is not the template any more
+    write(work, "stream.class.dat", "1 0.5 0.10 0.045\n2 9.0 0.37 0.045\n")
+    assert check(work, "NET-010").outcome == Outcome.PASS
+
+
+def test_net010_how_shallow_a_channel_may_be_depends_on_its_size(work):
+    # upstream lengths: 1, 2, 4 and 6 are headwaters, 3 drains 0.44 km and 5 all 0.8924 km
+    write(work, "stream.class.dat", "1 0.9 0.02 0.045\n2 1.0 0.04 0.045\n")
+    use_class(work, 2, [3, 5])
+    res = check(work, "NET-010", small_stream_km="0")
+    assert res.outcome == Outcome.PASS and not res.findings
+    assert res.metrics["bank_height_m"] == [0.02, 0.04]
+    write(work, "stream.class.dat", "1 0.9 0.02 0.045\n2 1.0 0.028 0.045\n")
+    assert check(work, "NET-010").outcome == Outcome.PASS  # no segment drains 10 km
+    # 0.15 x (km / 100)^(1/3) gives 0.0246 m for segment 3 and 0.0311 m for segment 5
+    [w] = warnings(check(work, "NET-010", small_stream_km="0.5"))
+    assert w.where == {"class": 2, "line": 2} and w.level == "L2"
+    assert w.values == {"bank_height_m": 0.028, "segments": 2, "too_small_for": 1}
+    assert "too small for 1 of them: segment 5 drains 0.892 km" in w.message
+    assert "expects 0.031 m or more" in w.message
+    # the bound can be moved; with 1.5 m at 100 km the headwaters need 0.13-0.18 m
+    found = warnings(check(work, "NET-010", min_bank_height_100km_m="1.5",
+                           small_stream_km="0"))
+    assert [w.values["too_small_for"] for w in found] == [4, 2]
+
+
+def test_net010_with_links_that_lead_nowhere(work):
+    """A cycle and an outlet ID that names no segment are reported by NET-003; they must
+    not get in the way of the upstream lengths."""
+    write(work, "stream.network.dat", network_text({**DOWN, 3: 1, 4: 99}, ORDER))
+    res = check(work, "NET-010", small_stream_km="0")
+    assert res.outcome == Outcome.PASS and not res.findings
+
+
+def test_net010_implausible_values_in_classes_that_are_used(work):
     write(work, "stream.class.dat", "1 2.0 45.0 0.9\n")  # centimetres? and n far too high
     res = check(work, "NET-010")
     assert sorted(w.message.split(": ")[1][:11] for w in warnings(res)) == ["Manning's n",
