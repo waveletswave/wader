@@ -76,7 +76,8 @@ def test_negative_outlet_is_read_as_segment_1(baseline, outlet_zero):
     assert baseline["mass_error_mm"] == outlet_zero["mass_error_mm"]
 
 
-@pytest.mark.parametrize("mutation", ["reverse-network", "jump", "force-wire"])
+@pytest.mark.parametrize("mutation", ["reverse-network", "jump", "force-wire",
+                                      "cut-main-stem"])
 def test_dhsvm_runs_mutants_without_complaint(mutation, baseline, outlet_zero, chiwawa_input,
                                               chiwawa_workdir, dhsvm_bin, tmp_path):
     mutated, _ = mutate_case(DhsvmCase(chiwawa_input, chiwawa_workdir), mutation,
@@ -85,7 +86,7 @@ def test_dhsvm_runs_mutants_without_complaint(mutation, baseline, outlet_zero, c
     assert got["exit_code"] == 0 and not got["problems"]
     assert got["warning_lines"] == baseline["warning_lines"]
     assert got["mass_error_mm"] == baseline["mass_error_mm"]
-    if mutation == "reverse-network":
+    if mutation in ("reverse-network", "cut-main-stem"):
         # the true outlet (segment 494, saved as "Chiwawa") loses almost all its water ...
         q0 = baseline["mean_flow_m3_per_step"]["Chiwawa"]
         assert got["mean_flow_m3_per_step"]["Chiwawa"] < 0.05 * q0
@@ -523,7 +524,8 @@ def test_output_directory_without_a_slash(case, short_baseline, dhsvm_bin, tmp_p
 
 
 def test_every_mutation_has_a_dhsvm_experiment():
-    runs = {"reverse-network", "jump", "force-wire",  # test_dhsvm_runs_mutants_without_complaint
+    runs = {"reverse-network", "jump", "force-wire",
+            "cut-main-stem",  # these four: test_dhsvm_runs_mutants_without_complaint
             "negative-outlet",  # Chiwawa as shipped: test_negative_outlet_is_read_as_segment_1
             "cycle", "zero-length-record", "placeholder-classes", "float64-dem",
             "nodata-soil", "state-extra-layer", "output-no-slash"}

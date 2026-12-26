@@ -13,7 +13,7 @@ from wader.models.dhsvm.maps import state_files
 from wader.models.dhsvm.mutate import MUTATIONS, MutationError, mutate_case, routing_orders
 
 # operators that only rewire links: DHSVM must still read and route the result
-TOPOLOGY = ("reverse-network", "jump", "force-wire", "negative-outlet")
+TOPOLOGY = ("reverse-network", "jump", "force-wire", "cut-main-stem", "negative-outlet")
 SYNTHETIC_PARAMS = {"force-wire": {"count": 2}}
 
 
@@ -69,6 +69,22 @@ def test_force_wire_needs_enough_headwaters(synthetic, tmp_path):
     path, work = synthetic
     with pytest.raises(MutationError):
         mutate_case(DhsvmCase(path, work), "force-wire", tmp_path / "mut")
+
+
+def test_cut_main_stem(synthetic, tmp_path):
+    path, work = synthetic
+    case = DhsvmCase(path, work)
+    _, m = mutate_case(case, "cut-main-stem", tmp_path / "mut")
+    # segment 3 holds more channel than 4 and 6 and ends seven cells above the mouth
+    assert m.downstream == {1: 3, 2: 3, 3: None, 4: 5, 5: None, 6: 5}
+    assert m.order == {1: 1, 2: 1, 3: 2, 4: 1, 5: 2, 6: 1}
+    assert "49% of the channel length" in m.changes[0]
+    net = read_stream_network(tmp_path / "mut" / "stream.network.dat")
+    assert net.by_id()[3].outlet == net.by_id()[5].outlet == 0
+    _, m = mutate_case(case, "cut-main-stem", tmp_path / "up", {"distance_cells": 9})
+    assert m.downstream[2] is None and m.downstream[3] == 5  # the longer of the two headwaters
+    with pytest.raises(MutationError, match="no main-stem segment"):
+        mutate_case(case, "cut-main-stem", tmp_path / "x", {"distance_cells": 99})
 
 
 def test_cycle_and_dangling_outlet_keep_the_orders(synthetic, tmp_path):

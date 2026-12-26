@@ -15,6 +15,7 @@ longer path is given).
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from math import fsum
 
 import numpy as np
 
@@ -503,50 +504,170 @@ def check_net_005(case: DhsvmCase, params: dict) -> CheckOutput:
 # ------------------------------------------------------------------ NET-006
 NET_006 = RuleInfo(
     id="DHSVM-NET-006",
-    title="The outlet sits at the basin low point and few segments drain into it",
+    title="One outlet, at the lowest place of the basin's edge, drains the network",
     level="L1",
     severity=Severity.ERROR,
     rationale=(
-        "With a single outlet, the outlet segment's cells must come within "
-        "max_outlet_distance_cells of the lowest DEM cell inside the basin mask (error). "
-        "Any outlet that receives more than max_direct_inflows segments directly suggests "
-        "orphan segments were wired to a sink (warning). A network without any outlet is "
-        "reported by DHSVM-NET-003."
+        "Water leaves a basin at the lowest place of its edge. The outlet that drains most of "
+        "the channel network must therefore lie there: some cell of its segment within "
+        "max_outlet_distance_cells or max_outlet_distance_m, whichever is more, of the lowest "
+        "edge cell (error). Edge cells at most outlet_height_tolerance_m higher count as the "
+        "lowest place too. An edge cell is a basin cell with one of its eight neighbours "
+        "outside the basin or the grid, so pits inside the basin do not matter. The limits are "
+        "wader defaults: with a basin polygon that was off by up to 180 m, right outlets were "
+        "at most 170 m from the lowest place of the edge, on cells of 9 to 90 m; the wrong "
+        "ones met so far were 1.9 km away or more. The water of other outlets never passes "
+        "the main one, so together they may drain at most max_other_outlets_share of the "
+        "network (warning). How much an outlet drains is measured by the channel length "
+        "upstream of it, because the stream files do not hold drainage areas. An outlet that "
+        "receives more than max_direct_inflows segments directly suggests that a generator "
+        "wired segments it could not connect to a sink (warning): of the eight neighbours of "
+        "a cell at most seven can drain into it. Two things the rule cannot see: whether the "
+        "mask itself ends at the right place, and which of several places of nearly the same "
+        "height is the mouth. A network without any outlet is reported by DHSVM-NET-003."
     ),
-    evidence=(_ROUTES_BY_OUTLET_FIELD, _LEGACY_RUNS, _MUTANTS_RUN),
-    mutations=("reverse-network", "force-wire"),
-    params={"max_outlet_distance_cells": 3.0, "max_direct_inflows": 4},
+    evidence=(
+        _ROUTES_BY_OUTLET_FIELD, _LEGACY_RUNS, _MUTANTS_RUN,
+        Evidence(
+            "DHSVM accepts any number of segments without an outlet segment. The 'Totals' line "
+            "of Stream.Flow adds up the outflow of all of them; a hydrograph is written for "
+            "each segment with a SAVE flag.",
+            Status.VERIFIED_SOURCE,
+            SRC + "channel.c:458-470, 602-685",
+        ),
+        Evidence(
+            "Chiwawa with its main stem cut 0.9 km above the outlet (95% of the channel length "
+            "lies above the cut) runs to the end with the same warnings and mass balance "
+            "error. In a five-day run the network's total outflow stays the same (within 2%), "
+            "while the outlet hydrograph loses more than 95% of its flow.",
+            Status.VERIFIED_EXPERIMENT,
+            "tests/test_dhsvm_runs.py::test_dhsvm_runs_mutants_without_complaint (2026-12-26)",
+        ),
+        Evidence(
+            "This happens in practice. A network that GRASS derived from the Chiwawa DEM "
+            "clipped to the basin has three outlets, with 94.7, 4.6 and 0.7% of the channel "
+            "length (95.6 and 4.4% of the drainage area for the first and the other two). The "
+            "first lies 2.4 km up the river from the mouth. Over one year DHSVM gives 96.8% "
+            "less water at the mouth than with PNNL's network, while the three outlets "
+            "together are within 2%.",
+            Status.VERIFIED_EXPERIMENT,
+            "DHSVM_Stream_Toolkit_ThatWorks docs/audit/chiwawa_ef5_2026_12_25.md (2026-12-25)",
+        ),
+    ),
+    mutations=("reverse-network", "cut-main-stem", "force-wire"),
+    params={"max_outlet_distance_cells": 3.0, "max_outlet_distance_m": 300.0,
+            "outlet_height_tolerance_m": 1.0, "max_other_outlets_share": 0.01,
+            "max_direct_inflows": 7},
 )
+
+
+def _edge_cells(basin: np.ndarray) -> np.ndarray:
+    """Basin cells with one of their eight neighbours outside the basin or the grid."""
+    rows, cols = basin.shape
+    around = np.pad(basin, 1)
+    inner = np.ones_like(basin)
+    for dr in range(3):
+        for dc in range(3):
+            inner &= around[dr:dr + rows, dc:dc + cols]
+    return basin & ~inner
+
+
+def _nearest(cells: np.ndarray, targets: np.ndarray) -> tuple[float, np.ndarray]:
+    """Smallest distance between two sets of cells, in cells, and the target it leads to."""
+    best, at = np.inf, targets[0]
+    for cell in cells:  # one at a time, because both sets can be large
+        d2 = ((targets - cell) ** 2).sum(1)
+        k = int(d2.argmin())
+        if d2[k] < best:
+            best, at = float(d2[k]), targets[k]
+    return float(np.sqrt(best)), at
+
+
+def _shares(case: DhsvmCase, down: dict[int, int | None]) -> dict[int, float]:
+    """Outlet segment -> share of the network's channel length that drains to it."""
+    length = {i: max(s.length, 0.0) for i, s in case.network.by_id().items()}
+    if not any(length.values()):  # NET-001 reports the lengths
+        length = dict.fromkeys(length, 1.0)
+    children: dict[int, list[int]] = defaultdict(list)
+    for s, d in down.items():
+        if d is not None:
+            children[d].append(s)
+    total = fsum(length.values())  # fsum: the order of the segments does not matter
+    out = {}
+    for outlet in (s for s, d in down.items() if d is None):
+        tree = [outlet]
+        for s in tree:  # grows; a segment has one downstream segment, so none comes twice
+            tree.extend(children[s])
+        out[outlet] = fsum(length[s] for s in tree) / total
+    return out
 
 
 @register(MODEL, NET_006)
 def check_net_006(case: DhsvmCase, params: dict) -> CheckOutput:
-    max_dist = float(params["max_outlet_distance_cells"])
+    cellsize = case.grid.cellsize
+    limit = max(float(params["max_outlet_distance_cells"]),
+                float(params["max_outlet_distance_m"]) / cellsize)
+    max_others = float(params["max_other_outlets_share"])
     max_in = int(params["max_direct_inflows"])
     down = _down(case)
-    cells = case.cells
-    km = case.grid.cellsize / 1000.0
-    by_id = case.network.by_id()
-    outlets = sorted(s for s, d in down.items() if d is None)
-    indeg = Counter(d for d in down.values() if d is not None)
-    z_in = np.where(case.mask, case.dem, np.inf)
-    if not np.isfinite(z_in).any():
+    by_id, cells = case.network.by_id(), case.cells
+    edge = _edge_cells(case.mask) & np.isfinite(case.dem)
+    if not edge.any():
         raise NotApplicable("the basin mask has no in-basin cells")
-    z_low = float(z_in.min())
-    low = np.argwhere(z_in == z_low)
-
-    if not outlets:
+    share = _shares(case, down)
+    if not share:
         raise NotApplicable("no segment leaves the network (see DHSVM-NET-003)")
-    findings: list[Finding] = []
-    info = []
+    z_edge = np.where(edge, case.dem, np.inf)
+    z_low = float(z_edge.min())
+    low = np.argwhere(z_edge <= z_low + float(params["outlet_height_tolerance_m"]))
+    indeg = Counter(d for d in down.values() if d is not None)
+
+    outlets = sorted(share, key=lambda o: (-share[o], o))
+    main, others = outlets[0], outlets[1:]
+    info, nearest = [], {}
     for o in outlets:
-        rec = {"segment": o, "direct_inflows": indeg.get(o, 0), "save": by_id[o].save}
+        rec = {"segment": o, "share_of_channel_length": share[o],
+               "direct_inflows": indeg.get(o, 0), "save": by_id[o].save}
         if o in cells:
-            oc = cells[o]
-            dist = float(np.sqrt(((oc[:, None, :] - low[None, :, :]) ** 2).sum(-1).min()))
-            rec.update(distance_cells=dist, distance_km=dist * km,
-                       z_outlet_min_m=_zmin(case, oc))
+            inside = cells[o][case.mask[cells[o][:, 0], cells[o][:, 1]]]
+            oc = inside if len(inside) else cells[o]
+            distance, nearest[o] = _nearest(oc, low)
+            z = _zmin(case, oc)
+            rec.update(distance_cells=distance, distance_km=distance * cellsize / 1000.0,
+                       z_outlet_min_m=z, height_above_lowest_m=z - z_low)
         info.append(rec)
+
+    findings: list[Finding] = []
+    first = info[0]
+    if "distance_cells" not in first:
+        findings.append(Finding(NET_006.id, Severity.ERROR,
+                                f"outlet segment {main} has no stream-map cells inside the grid",
+                                where={"segment": main}))
+    elif first["distance_cells"] > limit:
+        row, col = (int(v) for v in nearest[main])
+        what = ("the only outlet" if not others else
+                f"the outlet that drains most of the network ({share[main]:.1%} of the channel "
+                "length)")
+        findings.append(Finding(
+            NET_006.id, Severity.ERROR,
+            f"{what}, segment {main}, is {first['distance_cells']:.1f} cells "
+            f"({first['distance_km']:.2f} km) from the lowest place of the basin's edge (row "
+            f"{row}, column {col}, {float(case.dem[row, col]):.1f} m); its lowest cell is "
+            f"{first['height_above_lowest_m']:.1f} m higher than the lowest edge cell",
+            where={"segment": main},
+            values={k: v for k, v in first.items() if k != "segment"},
+        ))
+    if others:
+        rest = sum(share[o] for o in others)
+        listed = ", ".join(f"{o}: {share[o]:.1%}" for o in others[:CAP])
+        findings.append(Finding(
+            NET_006.id, Severity.WARNING if rest > max_others else Severity.INFO,
+            f"{len(others)} more outlet(s) drain {rest:.1%} of the channel length (segment "
+            f"{listed}); their water never passes the main outlet, segment {main}",
+            where={"segments": others[:CAP]},
+            values={"main_outlet": main, "share_of_channel_length": rest},
+        ))
+    for o in outlets:
         if indeg.get(o, 0) > max_in:
             findings.append(Finding(
                 NET_006.id, Severity.WARNING,
@@ -554,39 +675,18 @@ def check_net_006(case: DhsvmCase, params: dict) -> CheckOutput:
                 f"{max_in}); orphan segments may have been wired to it",
                 where={"segment": o}, values={"direct_inflows": indeg[o]},
             ))
-    if len(outlets) == 1:
-        rec = info[0]
-        if "distance_cells" not in rec:
-            findings.append(Finding(NET_006.id, Severity.ERROR,
-                                    f"outlet segment {outlets[0]} has no stream-map cells "
-                                    "inside the grid", where={"segment": outlets[0]}))
-        elif rec["distance_cells"] > max_dist:
-            findings.append(Finding(
-                NET_006.id, Severity.ERROR,
-                f"the single outlet (segment {outlets[0]}) is {rec['distance_cells']:.1f} cells "
-                f"({rec['distance_km']:.2f} km) from the lowest in-basin cell "
-                f"(row {low[0][0]}, col {low[0][1]}, {z_low:.1f} m); its lowest cell is "
-                f"{rec['z_outlet_min_m'] - z_low:.1f} m higher",
-                where={"segment": outlets[0]},
-                values={k: v for k, v in rec.items() if k != "segment"},
-            ))
-    elif len(outlets) > 1:
-        findings.append(Finding(NET_006.id, Severity.INFO,
-                                f"{len(outlets)} outlets; the low-point test applies to "
-                                "single-outlet networks only"))
 
-    if len(outlets) == 1 and "distance_cells" in info[0]:
-        r = info[0]
-        summary = (f"1 outlet (segment {r['segment']}): {r['distance_cells']:.1f} cells from the "
-                   f"lowest in-basin cell, {r['direct_inflows']} direct inflow(s)")
-    else:
-        summary = f"{len(outlets)} outlet(s); max direct inflows " \
-                  f"{max((r['direct_inflows'] for r in info), default=0)}"
+    summary = f"1 outlet (segment {main})" if not others else (
+        f"{len(outlets)} outlets; the main one (segment {main}) drains {share[main]:.1%} of the "
+        "channel length")
+    if "distance_cells" in first:
+        summary += (f": {first['distance_cells']:.1f} cells from the lowest place of the "
+                    f"basin's edge, {first['direct_inflows']} direct inflow(s)")
+    row, col = (int(v) for v in np.argwhere(z_edge == z_low)[0])
     return CheckOutput(
         summary=summary,
         findings=findings,
-        metrics={"outlets": info, "lowest_cell": [int(low[0][0]), int(low[0][1])],
-                 "z_lowest_m": z_low},
+        metrics={"outlets": info, "lowest_edge_cell": [row, col], "z_lowest_edge_m": z_low},
     )
 
 
