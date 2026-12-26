@@ -317,7 +317,8 @@ MAP_003 = RuleInfo(
         "thick as what is left of the soil depth, so that must be more than nothing. DHSVM "
         "tests this before it reads the stream network or the forcing and stops at the "
         "first cell that fails. A cell whose vegetation class is not in the vegetation "
-        "table has no root depth to compare with; DHSVM-MAP-002 reports such cells."
+        "table has no root depth to compare with; DHSVM-MAP-002 reports such cells. A depth "
+        "of NaN passes DHSVM's test; DHSVM-SOIL-003 reports it."
     ),
     evidence=(
         Evidence(
@@ -395,13 +396,21 @@ def check_map_003(case: DhsvmCase, params: dict) -> CheckOutput:
             f"{n_unknown} basin cells were not tested: their vegetation class is not in the "
             "vegetation table (see DHSVM-MAP-002)", where={"n_cells": n_unknown}))
 
+    has_depth = known & np.isfinite(depth)
+    n_missing = int((known & ~has_depth & ~failing).sum())
+    if n_missing:
+        findings.append(Finding(
+            MAP_003.id, Severity.INFO,
+            f"{n_missing} basin cells have no soil depth to compare with (NaN or infinity; "
+            "see DHSVM-SOIL-003)", where={"n_cells": n_missing}))
+
     n_known, n_failing = int(known.sum()), int(failing.sum())
-    margins = (depth - total)[known]
+    margins = (depth - total)[has_depth]
     n_thin = int(((margins > 0) & (margins < thin)).sum())
     metrics = {
         "basin_cells": int(basin.sum()), "tested_cells": n_known, "failing_cells": n_failing,
         "untested_cells": n_unknown,
-        "min_margin_m": float(margins.min()) if n_known else None,
+        "min_margin_m": float(margins.min()) if margins.size else None,
         "cells_with_layer_below_roots_thinner_than_thin_layer_m": n_thin,
         "classes": classes,
     }
@@ -410,11 +419,13 @@ def check_map_003(case: DhsvmCase, params: dict) -> CheckOutput:
                    "root zones")
     else:
         summary = (f"{n_known} basin cells: the soil is deeper than the root zones "
-                   f"everywhere (by at least {float(margins.min()):.3g} m)" if n_known
-                   else "no basin cells")
+                   f"everywhere (by at least {float(margins.min()):.3g} m)" if margins.size
+                   else "no basin cell has a soil depth")
         if n_thin:
             summary += (f"; in {n_thin} cells the layer below the root zones is thinner than "
                         f"{thin:g} m")
     if n_unknown:
         summary += f"; {n_unknown} more could not be tested (see DHSVM-MAP-002)"
+    if n_missing:
+        summary += f"; {n_missing} have no soil depth (see DHSVM-SOIL-003)"
     return CheckOutput(summary=summary, findings=findings, metrics=metrics)
