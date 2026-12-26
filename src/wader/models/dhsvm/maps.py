@@ -95,9 +95,7 @@ def _shadow_layers(steps_per_day: int) -> int:
 def max_soil_layers(case: DhsvmCase) -> int:
     """``Soil->MaxLayers``: the largest ``Number of Soil Layers i`` over the soil types
     (InitTables.c:105-108, 160-165)."""
-    with case._guard("[SOILS]"):
-        return max((case.config.get_int("SOILS", f"Number of Soil Layers {i}")
-                    for i in range(1, case.n_soil_types + 1)), default=0)
+    return max(case.soil_layers, default=0)
 
 
 def expected_maps(case: DhsvmCase) -> list[MapSpec]:
