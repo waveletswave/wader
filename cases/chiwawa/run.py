@@ -67,7 +67,7 @@ def read_streamflow(path: Path) -> tuple[list[str], list[str], list[list[float]]
 
 
 def mass_error(path: Path) -> float:
-    m = re.search(r"Mass Error \(mm\)\.*\s+(-?[0-9.eE+-]+)", path.read_text())
+    m = re.search(r"Mass Error \(mm\)\.*\s+(-?(?:nan|inf|[0-9.eE+-]+))", path.read_text())
     if not m:
         raise SystemExit(f"no mass error in {path}")
     return float(m.group(1))
@@ -150,7 +150,7 @@ def main(argv: list[str] | None = None) -> int:
         if any(math.isnan(v) for r in rows for v in r):
             problems.append("Streamflow.Only contains NaN")
         err = mass_error(work / "output" / "Mass.Final.Balance")
-        if abs(err) >= 1.0:
+        if not abs(err) < 1.0:  # also true for nan
             problems.append(f"mass balance error {err} mm")
         summary.update(
             time_steps=len(dates),

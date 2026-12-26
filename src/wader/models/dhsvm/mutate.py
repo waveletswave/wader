@@ -293,6 +293,16 @@ def _upstream_length(case: DhsvmCase, children: dict[int, list[int]], root: int)
     return sum(case.network.by_id()[s].length for s in _path_lengths(case, children, root))
 
 
+def _main_stem(case: DhsvmCase, children: dict[int, list[int]], main: int) -> list[int]:
+    """The segments from the outlet up to a headwater: at each confluence the tributary with
+    the most channel length."""
+    stem = [main]
+    while children[stem[-1]]:
+        stem.append(max(children[stem[-1]],
+                        key=lambda c: (_upstream_length(case, children, c), -c)))
+    return stem
+
+
 @_operator(MutationInfo(
     name="cut-main-stem",
     title="Cut the main stem above the outlet",
@@ -315,9 +325,7 @@ def cut_main_stem(case: DhsvmCase, params: dict) -> Mutated:
         raise MutationError(f"outlet segment {main} has no stream-map cells")
     oc = case.cells[main]
     mouth = oc[int(case.dem[oc[:, 0], oc[:, 1]].argmin())]
-    seg = main
-    while children[seg]:
-        seg = max(children[seg], key=lambda c: (_upstream_length(case, children, c), -c))
+    for seg in _main_stem(case, children, main)[1:]:
         if seg in case.cells and np.sqrt(((case.cells[seg] - mouth) ** 2).sum(1)).min() > away:
             break
     else:
@@ -541,6 +549,43 @@ def zero_length_record(case: DhsvmCase, params: dict) -> Mutated:
     return Mutated(MUTATIONS["zero-length-record"][0], {STREAM_MAP: _text(lines)},
                    [f"line {lineno}: segment {int(sm.segment[k])} in cell row {r}, column {c}: "
                     f"length {sm.length[k]:g} -> 0"])
+
+
+@_operator(MutationInfo(
+    name="wide-channel",
+    title="Make the main stem larger than the cells that hold it",
+    targets=("DHSVM-NET-012",),
+    description=(
+        "Set the cut width of every stream-map record of the main stem so that its channel "
+        "covers `share` (default 1.5) times the area of the cell, as a width formula for "
+        "large rivers does on small cells. The width of the channel classes, which DHSVM "
+        "never uses, is unchanged."
+    ),
+    dhsvm="runs to the end with exit status 0 and creates water: on Chiwawa the mass balance "
+          "error reaches 32 mm in two days and the outlet flow grows by two thirds; a build "
+          "with assertions stops at start-up",
+))
+def wide_channel(case: DhsvmCase, params: dict) -> Mutated:
+    share = float(params.get("share", 1.5))
+    if share <= 0:
+        raise MutationError(f"share = {share:g} is not above 0")
+    _, children, main = _tree(case)
+    sm, g = case.stream_map, case.grid
+    records = np.flatnonzero(
+        np.isin(sm.segment, _main_stem(case, children, main)) & (sm.length > 0)
+        & (sm.row >= 0) & (sm.row < g.nrows) & (sm.col >= 0) & (sm.col < g.ncols))
+    if not len(records):
+        raise MutationError("the main stem has no stream-map records inside the grid")
+    cell = sm.row[records] * g.ncols + sm.col[records]
+    length = np.bincount(cell, weights=sm.length[records], minlength=g.nrows * g.ncols)
+    lines = list(sm.lines)
+    for k, c in zip(records, cell, strict=True):
+        lineno = int(sm.lineno[k])
+        lines[lineno - 1] = replace_token(lines[lineno - 1], 5,
+                                          f"{share * g.cellsize ** 2 / length[c]:.4f}")
+    return Mutated(MUTATIONS["wide-channel"][0], {STREAM_MAP: _text(lines)},
+                   [f"{len(records)} records in {len(np.unique(cell))} cells of the main stem: "
+                    f"cut width set so that the channel covers {share:g} times the cell"])
 
 
 # ------------------------------------------------------------ binary maps

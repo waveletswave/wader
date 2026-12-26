@@ -5,13 +5,14 @@ Every run uses the Chiwawa case and differs from it in one thing. The tests are 
 experimental evidence (status ``verified-experiment``) that the rules cite. The first
 group runs five days (to 10/06/1970-00) and backs DHSVM-NET-004/005/006/013; the second
 runs two days (to 10/03/1970-00), or stops at start-up, and backs DHSVM-NET-001/003/007/
-010 and DHSVM-MAP-001; the third does the same for DHSVM-MAP-002/003, DHSVM-STA-001 and
+010/012 and DHSVM-MAP-001; the third does the same for DHSVM-MAP-002/003, DHSVM-STA-001 and
 DHSVM-RUN-002. The last tests record upstream behaviour that no rule uses yet.
 """
 
 from __future__ import annotations
 
 import json
+import math
 import shutil
 import subprocess
 import sys
@@ -277,6 +278,27 @@ def test_zero_length_map_record_gives_nan_streamflow(case, short_baseline, dhsvm
     assert b"nan" in got["outputs"]["Streamflow.Only"].lower()
 
 
+def test_a_channel_larger_than_its_cell_creates_water(case, short_baseline, dhsvm_bin,
+                                                      tmp_path):
+    mutated, _ = mutate_case(case, "wide-channel", tmp_path / "mut")
+    got = run_any(mutated, "pytest-wide", dhsvm_bin)
+    assert got["exit_code"] == 0 and "END OF MODEL RUN" in got["log"]
+    assert got["warning_lines"] == short_baseline["warning_lines"]
+    assert abs(short_baseline["mass_error_mm"]) < 0.1 and got["mass_error_mm"] > 20
+    q0 = short_baseline["mean_flow_m3_per_step"]["Chiwawa"]
+    assert got["mean_flow_m3_per_step"]["Chiwawa"] > 1.4 * q0
+
+
+def test_a_channel_as_large_as_its_cell_gives_nan(case, dhsvm_bin, tmp_path):
+    mutated, _ = mutate_case(case, "wide-channel", tmp_path / "mut", {"share": 1})
+    got = run_any(mutated, "pytest-equal", dhsvm_bin)
+    assert got["exit_code"] == 0 and "END OF MODEL RUN" in got["log"]
+    assert math.isnan(got["mass_error_mm"])
+    final = got["outputs"]["Mass.Final.Balance"].decode()
+    (soil,) = [ln for ln in final.splitlines() if "Final Soil Moisture" in ln]
+    assert soil.split()[-1].endswith("nan")
+
+
 def test_map_record_outside_the_basin(case, short_baseline, dhsvm_bin, tmp_path):
     row, col = (int(v) for v in np.argwhere(~case.mask)[0])
     assert case.soil_depth[row, col] == -9999.0  # Chiwawa's soil depth outside the basin
@@ -528,7 +550,7 @@ def test_every_mutation_has_a_dhsvm_experiment():
             "cut-main-stem",  # these four: test_dhsvm_runs_mutants_without_complaint
             "negative-outlet",  # Chiwawa as shipped: test_negative_outlet_is_read_as_segment_1
             "cycle", "zero-length-record", "placeholder-classes", "float64-dem",
-            "nodata-soil", "state-extra-layer", "output-no-slash"}
+            "wide-channel", "nodata-soil", "state-extra-layer", "output-no-slash"}
     assert runs | set(STOPS) == set(MUTATIONS)
 
 

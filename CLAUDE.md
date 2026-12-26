@@ -110,7 +110,8 @@ src/wader/models/dhsvm/      config.py  INPUT parser (DHSVM semantics), dates
                              case.py    a setup as DHSVM sees it (paths, grid, maps, tables, period)
                              maps.py    which binary maps and state files DHSVM reads, and how many bytes
                              met.py     gridded-met file selection (InitGridMet port)
-                             rules/     net.py (NET-*), map.py (MAP-*), sta.py (STA-*), run.py (RUN-*)
+                             rules/     net.py (NET-*), channel.py (NET-012), map.py (MAP-*),
+                                        sta.py (STA-*), run.py (RUN-*)
                              mutate.py  error-injection operators
 src/wader/cli.py             wader check | rules | mutate | mutations
 cases/chiwawa/               fetch.py (sparse checkout), run.py (DHSVM run)

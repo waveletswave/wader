@@ -12,7 +12,8 @@ from wader.models.dhsvm.mutate import MUTATIONS, mutate_case
 
 pytestmark = pytest.mark.case_data
 TOPOLOGY = ("DHSVM-NET-004", "DHSVM-NET-005", "DHSVM-NET-006")
-FILES = ("DHSVM-MAP-001", "DHSVM-NET-001", "DHSVM-NET-003", "DHSVM-NET-007", "DHSVM-NET-010")
+FILES = ("DHSVM-MAP-001", "DHSVM-NET-001", "DHSVM-NET-003", "DHSVM-NET-007", "DHSVM-NET-010",
+         "DHSVM-NET-012")
 
 
 def by_id(report):
@@ -41,6 +42,8 @@ def test_original_case_passes_the_file_rules(chiwawa_input, chiwawa_workdir):
     assert res["DHSVM-NET-001"].metrics["segments"] == 494
     assert res["DHSVM-NET-003"].metrics["outlets"] == 1
     assert res["DHSVM-NET-007"].metrics["records"] == 4566
+    channel = res["DHSVM-NET-012"].metrics
+    assert channel["channel_cells"] == 4073 and channel["max_share_of_cell"] < 0.02
     classes = res["DHSVM-NET-010"].metrics
     assert (classes["classes"], classes["classes_used"]) == (18, 14)
     assert classes["bank_height_m"] == [0.4, 2.508] and classes["manning_n"] == [0.03, 0.0506]
