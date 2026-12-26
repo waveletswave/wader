@@ -1,5 +1,5 @@
 """MAP rules on the synthetic case: which binary maps DHSVM reads and how many bytes
-(MAP-001), and soil depth against root depth (MAP-003)."""
+(MAP-001), class values (MAP-002), and soil depth against root depth (MAP-003)."""
 
 from __future__ import annotations
 
@@ -156,6 +156,107 @@ def test_missing_entry_for_a_required_map_is_not_evaluated(work):
     assert res.outcome == Outcome.ERROR and "Soil Map File" in res.summary
 
 
+# ------------------------------------------------------------------ MAP-002
+INSIDE = NROWS * NCOLS - 4  # the four corners are outside the basin
+
+
+def check2(work):
+    return dhsvm.check(work / "INPUT.synthetic", work, rules=["MAP-002"]).results[0]
+
+
+def write_classes(work, name, cells, fill=1):
+    classes = np.full((NROWS, NCOLS), fill, dtype="u1")
+    for (row, col), value in cells.items():
+        classes[row, col] = value
+    classes.tofile(work / "input" / name)
+
+
+def test_every_cell_has_a_class_of_the_tables(work):
+    res = check2(work)
+    assert res.outcome == Outcome.PASS and not res.findings
+    assert f"all {CELLS} cells" in res.summary
+    assert "(classes 1 to 2)" in res.summary and "(class 1 only)" in res.summary
+    veg, soil = res.metrics["vegetation"], res.metrics["soil"]
+    assert (veg["classes_in_table"], soil["classes_in_table"]) == (2, 1)
+    assert veg["basin_cells_by_class"] == soil["basin_cells_by_class"] == {1: INSIDE}
+    assert veg["other_cells_by_class"] == soil["other_cells_by_class"] == {1: 4}
+
+
+def test_the_last_class_of_the_table_is_accepted_everywhere(work):
+    write_classes(work, "veg.bin", {}, fill=2)
+    assert check2(work).outcome == Outcome.PASS
+
+
+def test_unknown_vegetation_classes(work):
+    # two basin cells, two corners outside the basin; 255 is another usual no-data value
+    write_classes(work, "veg.bin", {(3, 3): 0, (4, 4): 7, (0, 0): 0, (15, 11): 255})
+    res = check2(work)
+    assert res.outcome == Outcome.FAIL
+    inside, outside = res.findings
+    assert {f.severity for f in res.findings} == {Severity.ERROR}
+    assert (inside.level, outside.level) == ("L0", "L1")
+    assert inside.where == {"map": "vegetation", "n_cells": 2, "cells": [[3, 3], [4, 4]]}
+    assert inside.values == {"classes": [0, 7], "classes_in_table": 2}
+    assert "2 basin cells" in inside.message and "veg value N out of range" in inside.message
+    assert "first at row 3, column 3" in inside.message
+    assert outside.where["cells"] == [[0, 0], [15, 11]] and outside.values["classes"] == [0, 255]
+    assert "outside the basin" in outside.message and "Cannot allocate" in outside.message
+    assert res.summary == ("vegetation: 2 basin cells and 2 cells outside the basin have no "
+                           "class of the table")
+
+
+def test_unknown_soil_classes(work):
+    # above the number of types: DHSVM stops wherever the cell is
+    write_classes(work, "soil.bin", {(2, 2): 2, (0, 0): 9})
+    (f,) = check2(work).findings
+    assert (f.severity, f.level) == (Severity.ERROR, "L0")
+    assert f.where["n_cells"] == 2 and "2 cells of the grid (1 in the basin)" in f.message
+    assert "exit 32" in f.message and f.values["classes"] == [2, 9]
+    # class 0: DHSVM stops only if the cell is in the basin
+    write_classes(work, "soil.bin", {(2, 2): 0, (0, 0): 0, (15, 0): 0})
+    inside, outside = check2(work).findings
+    assert (inside.severity, inside.level) == (Severity.ERROR, "L0")
+    assert inside.where["cells"] == [[2, 2]] and "soil value 0 out of range" in inside.message
+    assert (outside.severity, outside.level) == (Severity.WARNING, "L1")
+    assert outside.where["cells"] == [[0, 0], [15, 0]]
+
+
+def test_the_mask_decides_what_is_outside(work):
+    set_input(work, ("Outside Basin Value  = 0", "Outside Basin Value  = 1"))
+    write_classes(work, "soil.bin", {(2, 2): 0, (0, 0): 0})  # now only the corners are inside
+    inside, outside = check2(work).findings
+    assert inside.where["cells"] == [[0, 0]] and outside.where["cells"] == [[2, 2]]
+
+
+def test_only_the_first_cells_are_listed(work):
+    np.zeros(CELLS, dtype="u1").tofile(work / "input" / "veg.bin")
+    inside, outside = check2(work).findings
+    assert inside.where["n_cells"] == INSIDE and len(inside.where["cells"]) == 20
+    assert outside.where["n_cells"] == 4
+
+
+def test_a_table_without_classes(work):
+    set_input(work, ("Number of Soil Types = 1", "Number of Soil Types = 0"))
+    (f,) = check2(work).findings
+    assert (f.severity, f.level) == (Severity.ERROR, "L0") and "has no classes" in f.message
+
+
+@pytest.mark.parametrize(("name", "n_cells", "severity", "level"), [
+    ("nodata-veg", 4, Severity.ERROR, "L1"),
+    ("nodata-soil", 4, Severity.WARNING, "L1"),
+    ("unknown-veg-class", 9, Severity.ERROR, "L0"),
+    ("unknown-soil-class", 9, Severity.ERROR, "L0"),
+])
+def test_class_mutations_are_caught(work, tmp_path, name, n_cells, severity, level):
+    case = DhsvmCase(work / "INPUT.synthetic", work)
+    mutated, _ = mutate_case(case, name, tmp_path / "mut")
+    (f,) = dhsvm.check(mutated, work, rules=["MAP-002"]).results[0].findings
+    assert (f.where["n_cells"], f.severity, f.level) == (n_cells, severity, level)
+    # no other rule reports it
+    others = [r for r in dhsvm.check(mutated, work).results if r.rule.id != "DHSVM-MAP-002"]
+    assert {r.outcome for r in others} == {Outcome.PASS}
+
+
 # ------------------------------------------------------------------ MAP-003
 def check3(work, **params):
     return dhsvm.check(work / "INPUT.synthetic", work, rules=["MAP-003"],
@@ -225,16 +326,23 @@ def test_each_cell_is_compared_with_its_own_class(work):
     assert res.metrics["failing_cells"] == 2
 
 
-def test_a_class_that_is_not_in_the_table_is_reported(work):
-    veg = np.ones((NROWS, NCOLS), dtype="u1")
-    veg[3, 3], veg[4, 4], veg[0, 0] = 0, 7, 9  # (0, 0) is outside the basin
-    veg.tofile(work / "input" / "veg.bin")
+def test_cells_without_a_class_of_the_table_are_left_to_map_002(work):
+    write_classes(work, "veg.bin", {(3, 3): 0, (4, 4): 7, (0, 0): 9})  # (0, 0) is outside
+    res = check3(work)
+    assert res.outcome == Outcome.PASS
+    (f,) = res.findings
+    assert f.severity == Severity.INFO and "2 basin cells were not tested" in f.message
+    assert "DHSVM-MAP-002" in f.message and "2 more could not be tested" in res.summary
+    assert (res.metrics["tested_cells"], res.metrics["untested_cells"]) == (INSIDE - 2, 2)
+    # the cells that have a class are still compared
+    write_depth(work, {(3, 3): 0.1, (5, 5): 0.1})
     res = check3(work)
     assert res.outcome == Outcome.FAIL
-    (f,) = res.findings
-    assert f.where["cells"] == [[3, 3], [4, 4]] and f.values["vegetation_classes"] == [0, 7]
-    assert "veg value N out of range" in f.message
-    assert res.metrics["untested_cells"] == 2 and "2 more could not be tested" in res.summary
+    assert [f.where["cells"] for f in res.findings if f.severity == Severity.ERROR] == [[[5, 5]]]
+    # no cell left to compare
+    write_classes(work, "veg.bin", {}, fill=0)
+    res = check3(work)
+    assert res.outcome == Outcome.SKIP and "DHSVM-MAP-002" in res.summary
 
 
 def test_shallow_soil_mutation_is_caught(work, tmp_path):
