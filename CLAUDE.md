@@ -26,9 +26,11 @@ independent of every generator, so that its verdicts can be trusted.
    its error, and a test on a clean reference case showing that it raises no
    false alarm. Add the mutation operator to
    `src/wader/models/dhsvm/mutate.py` and list it in the rule's `mutations`.
-3. **Never commit reference data.** The DHSVM-PNNL repository has no LICENSE
-   file, so its redistribution terms are unclear. Fetch data from upstream at
-   test time and cache it locally (`${WADER_CACHE:-~/.cache/wader}`).
+3. **Never commit reference data.** Fetch data from upstream at test time and
+   cache it locally (`${WADER_CACHE:-~/.cache/wader}`). The pinned commit of
+   DHSVM-PNNL has no license file. Upstream added one on 2026-12-19
+   (`LICENSE.txt`, commit `d9a7d10`); it covers DHSVM and does not mention the
+   data of the test cases.
 4. **Do not open pull requests against WW-DHSVM directly.** Write problems up as
    issues first; its maintainer asked for issue-first.
 5. **Keep DHSVM output directory paths short** (about 80 characters at most).

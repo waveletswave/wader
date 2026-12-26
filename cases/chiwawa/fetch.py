@@ -15,8 +15,8 @@ Forcing files are trimmed to the simulation period (by default the INPUT's
 Model Start to Model End plus one day). That is safe because DHSVM scans each
 file forward to the current date (ReadMetRecord.c:61-77).
 
-The data go to a cache directory and are never committed: DHSVM-PNNL has no
-license file. Layout of the result (``--dest``)::
+The data go to a cache directory and are never committed (rule 3 of CLAUDE.md).
+Layout of the result (``--dest``)::
 
     <dest>/TestCase/Chiwawa/...   as upstream, forcing reduced and trimmed
     <dest>/MANIFEST.json          commit, files, forcing selection, checks

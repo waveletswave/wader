@@ -88,9 +88,10 @@ reads all the input and then stops until someone creates it (RUN-002).
 
 ## Reference cases and data
 
-Reference data are not redistributed: the DHSVM-PNNL repository has no license
-file. Scripts fetch what is needed from upstream into a local cache
-(`${WADER_CACHE:-~/.cache/wader}`):
+Reference data are not redistributed: DHSVM-PNNL has no license file at the
+commit used here, and the license that upstream added on 2026-12-19 does not
+mention the test cases. Scripts fetch what is needed from upstream into a local
+cache (`${WADER_CACHE:-~/.cache/wader}`):
 
 ```bash
 scripts/build_dhsvm.sh                 # serial DHSVM at e6f333d -> ~/.cache/wader/dhsvm/e6f333d/bin/DHSVM
