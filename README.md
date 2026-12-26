@@ -18,7 +18,7 @@ relies on, with a source location in
 that behaviour was verified in the source, verified by running DHSVM, reported
 by others, or not yet verified.
 
-Status: pre-alpha (milestone M1 in progress). Thirteen rules so far, for the stream network
+Status: pre-alpha (milestone M1 in progress). Fourteen rules so far, for the stream network
 files, the binary maps, the model state and the output directory; see below.
 
 ## Install
@@ -57,6 +57,7 @@ Exit codes: 0 no error findings, 1 error findings (`--strict`: warnings too),
 | DHSVM-NET-006 | The outlet that drains most of the channel network lies at the lowest place of the basin's edge (within 3 cells or 300 m); other outlets drain at most 1% of the channel length; no outlet receives more than 7 segments directly | L1 | `reverse-network`, `cut-main-stem`, `force-wire` |
 | DHSVM-NET-007 | DHSVM accepts every stream map record (inside the grid, known segment, no negative value, no negative soil depth in its cell) and uses it (inside the basin mask); no in-basin cell has a channel length of 0; every segment has a record | L0/L1 | `map-swap-row-col`, `zero-length-record` |
 | DHSVM-NET-010 | Every class a segment uses is defined, with width, bank height and Manning's n above 0; bank height and Manning's n of the classes in use are plausible | L0/L1/L2 | `missing-class`, `placeholder-classes` |
+| DHSVM-NET-012 | In every cell the channel (cut width x length, added up over the records) is smaller than the cell. Otherwise the soil beside it gets an area of zero or less | L1 | `wide-channel` |
 | DHSVM-NET-013 | The outlet ID is written so DHSVM reads it as an outlet (DHSVM reads `-1` as segment `1`) | L1 | `negative-outlet` |
 | DHSVM-RUN-002 | The output directory exists before the run (DHSVM does not create it and stops after reading all its input), and `Output Directory` ends with `/` (otherwise the output lands next to the directory) | L0/L1 | `missing-output-dir`, `output-no-slash` |
 | DHSVM-STA-001 | The interception, snow and soil state files that DHSVM restores at start-up exist under the names it builds and hold exactly the data sets it reads for the setup's canopy and soil layers. A short file stops DHSVM; a long one is read without a message, with variables taken from the wrong data sets | L0/L1 | `truncate-state`, `state-extra-layer` |
@@ -75,6 +76,7 @@ DHSVM `e6f333d` on the Chiwawa case with one thing changed
 | A segment drains into its own tributary (a cycle) | exit 0, same warnings and mass balance error; the outlet loses over 99% of its flow | NET-003 |
 | The main stem ends 0.9 km above the outlet, so the network has two outlets | exit 0, same warnings and mass balance error, same total outflow; the outlet hydrograph loses over 95% of its flow | NET-006 |
 | One stream map record has length 0 | exit 0; the outlet hydrograph is NaN | NET-007 |
+| The channel of the main stem is 1.5 times as large as its cells | exit 0, same warnings; DHSVM creates water: 32 mm of mass balance error in two days, and 67% more outlet flow | NET-012 |
 | The DEM is written as 8-byte floats | no read error; stops at the first time step with an unrelated error 47 | MAP-001 |
 | The vegetation map holds 0 outside the basin | stops with "Cannot allocate enough memory in function: InitVegMap", or first uses up the memory of the machine; nothing points to the map | MAP-002 |
 | Class bank heights are PNNL's template placeholders (0.03-0.10 m) | exit 0; the hydrograph changes. Class widths, in contrast, are never used | NET-010 |
