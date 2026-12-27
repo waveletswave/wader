@@ -111,17 +111,23 @@ def c_int(text: str) -> int | None:
     return -value if m.group(1) == "-" else value
 
 
-_FLOAT_RE = re.compile(
-    r"[ \t\n\v\f\r]*[+-]?(?:(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?|inf(?:inity)?|nan)",
+_FLOAT_RE = re.compile(  # what strtod takes: hexadecimal, decimal, infinity, NaN
+    r"[ \t\n\v\f\r]*[+-]?(?:"
+    r"0x(?:[0-9a-f]+\.?[0-9a-f]*|\.[0-9a-f]+)(?:p[+-]?[0-9]+)?"
+    r"|(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:e[+-]?[0-9]+)?|inf(?:inity)?|nan)",
     re.IGNORECASE,
 )
+
+
+def _strtod(number: str) -> float:
+    return float.fromhex(number) if "x" in number.lower() else float(number)
 
 
 def c_float(text: str) -> float | None:
     """Value of ``CopyFloat``/``CopyDouble`` (strtod, whole value consumed), or None."""
     if not _FLOAT_RE.fullmatch(text):
         return None
-    return float(text)
+    return _strtod(text)
 
 
 def c_floats(text: str, n: int) -> list[float] | None:
@@ -135,7 +141,7 @@ def c_floats(text: str, n: int) -> list[float] | None:
         m = _FLOAT_RE.match(text, pos)
         if not m:
             return None
-        out.append(float(m.group(0)))
+        out.append(_strtod(m.group(0)))
         pos = m.end()
     return out if pos == len(text) else None
 

@@ -6,8 +6,8 @@ experimental evidence (status ``verified-experiment``) that the rules cite. The 
 group runs five days (to 10/06/1970-00) and backs DHSVM-NET-004/005/006/013; the second
 runs two days (to 10/03/1970-00), or stops at start-up, and backs DHSVM-NET-001/003/007/
 010/012 and DHSVM-MAP-001; the third does the same for DHSVM-MAP-002/003, DHSVM-STA-001 and
-DHSVM-RUN-002, and the fourth for DHSVM-SOIL-001/002/003 and DHSVM-NET-008. The last tests
-record upstream behaviour that no rule uses yet.
+DHSVM-RUN-002, the fourth for DHSVM-SOIL-001/002/003 and DHSVM-NET-008, and the fifth for
+DHSVM-VEG-001 to 006. The last tests record upstream behaviour that no rule uses yet.
 """
 
 from __future__ import annotations
@@ -186,6 +186,9 @@ STOPS = {
     "shallow-soil": (255, "Soil depth is 0.400000, Root depth is 0.400000"),
     "field-capacity-above-porosity": (
         11, "Soil Porosity, Field Capacity, Wilting Point mismatch:  LOAMY SAND"),
+    "leafless-overstory": (255, "Overstory LAI must be > 0"),
+    "impervious-without-file": (
+        51, "Key not found or invalid entry: IMPERVIOUS SURFACE ROUTING FILE"),
     "truncate-state": (2, "Error while reading file"),
     "missing-output-dir": (3, "Cannot open file: no-such-directory/Aggregated.Values"),
 }
@@ -673,6 +676,298 @@ def test_a_cut_deeper_than_the_soil_is_replaced(case, short_baseline, dhsvm_bin,
     assert message not in same["log"] and same["outputs"] == got["outputs"]
 
 
+# ====================================================================================
+# The vegetation: what DHSVM does with the tables that VEG-001 to VEG-006 report. Chiwawa has
+# one class, with an overstory 2.5 m and an understory 0.5 m high.
+# ====================================================================================
+def veg(key: str, text: str) -> dict:
+    return {("VEGETATION", f"{key} 1"): text}
+
+
+def monthly(*numbers: float) -> str:
+    return " ".join(map(str, numbers * 12 if len(numbers) == 1 else numbers))
+
+
+def basin_total(run: dict, *columns: str) -> float:
+    """The sum of columns of Aggregated.Values over the run, in mm."""
+    head, *rows = run["outputs"]["Aggregated.Values"].decode().splitlines()
+    at = [head.split().index(name) for name in columns]
+    return 1000 * sum(float(row.split()[i]) for row in rows if row.strip() for i in at)
+
+
+TRANSPIRATION = ("ActTransp.Story0", "ActTransp.Story1")
+
+
+def ends_in_nan(run: dict) -> bool:
+    """NaN in the energy balance ends a run in one of two ways, and not always the same one:
+    DHSVM finishes with a water balance of NaN, or it stops when it looks up a vapour pressure
+    for a temperature that is not in its table."""
+    if run["exit_code"] == 47:
+        return "Table index out of bounds" in run["log"]
+    return run["exit_code"] == 0 and math.isnan(run["mass_error_mm"])
+
+
+@pytest.mark.parametrize(("key", "text", "status", "message"), [
+    ("Overstory Monthly LAI", "5 5 5 5 5 5 5 5 5 5 5", 51, "OVERSTORY MONTHLY LAI 1"),
+    ("Overstory Monthly LAI", "5 5 5 5 5 5 0 5 5 5 5 5", 255, "Overstory LAI must be > 0"),
+    ("Overstory Present", "True", 51, "OVERSTORY PRESENT 1"),
+    ("Vegetation Description", "", 51, "VEGETATION DESCRIPTION 1"),
+    ("Height", "2.5", 51, "HEIGHT 1"),
+    ("Height", "0 0.5", 48, "Trunk space height below"),
+    ("Trunk Space", "0.15", 48, "Trunk space height below"),  # 0.375 m < 0.76 x 0.5 m
+    ("Number of Root Zones", "-1", 1, "Cannot allocate enough memory in function"),
+])
+def test_dhsvm_stops_on_vegetation_entries(key, text, status, message, case, dhsvm_bin,
+                                           tmp_path):
+    got = run_any(variant(case, tmp_path / "v", values=veg(key, text)), "pytest-veg-entry",
+                  dhsvm_bin)
+    assert got["exit_code"] == status and message in got["log"], got["log"][-500:]
+
+
+CANOPY = ("Fractional Coverage", "Trunk Space", "Aerodynamic Attenuation",
+          "Diffuse Radiation Attenuation", "Max Snow Int Capacity", "Mass Release Drip Ratio",
+          "Snow Interception Eff", "Height", "Overstory Monthly LAI", "Understory Monthly LAI",
+          "Overstory Monthly Alb", "Understory Monthly Alb", "Overstory Root Fraction",
+          "Understory Root Fraction", "Maximum Resistance", "Minimum Resistance",
+          "Moisture Threshold", "Vapor Pressure Deficit", "Rpc", "Monthly Light Extinction",
+          "Canopy View Adj Factor")
+
+
+@pytest.mark.parametrize(("options", "empty", "missing"), [
+    ({}, ["Radiation Attenuation", "Detention Fraction"], None),
+    ({}, ["Diffuse Radiation Attenuation"], "DIFFUSE RADIATION ATTENUATION 1"),
+    ({"Variable Light Transmittance": "FALSE"},
+     ["Diffuse Radiation Attenuation", "Monthly Light Extinction", "Canopy View Adj Factor"],
+     None),
+    ({"Variable Light Transmittance": "FALSE"}, ["Radiation Attenuation"],
+     "RADIATION ATTENUATION 1"),
+    ({"Canopy radiation attenuation mode": "VARIABLE"}, [], "HEMI FRACT COVERAGE 1"),
+])
+def test_which_vegetation_entries_dhsvm_reads(options, empty, missing, case, dhsvm_bin,
+                                              tmp_path):
+    values = {("OPTIONS", key): text for key, text in options.items()}
+    for key in empty:
+        values |= veg(key, "")
+    got = run_any(variant(case, tmp_path / "v", values=values), "pytest-veg-read", dhsvm_bin)
+    if missing is None:
+        assert got["exit_code"] == 0 and not got["problems"]
+    else:
+        assert got["exit_code"] == 51
+        assert f"Key not found or invalid entry: {missing}" in got["log"]
+
+
+def test_a_class_without_a_canopy_needs_no_canopy_entries(case, dhsvm_bin, tmp_path):
+    values = {**veg("Overstory Present", "FALSE"), **veg("Understory Present", "FALSE")}
+    for key in CANOPY:
+        values |= veg(key, "")
+    got = run_any(variant(case, tmp_path / "v", values=values), "pytest-veg-bare", dhsvm_bin)
+    assert got["exit_code"] == 0 and not got["problems"]
+
+
+def test_dhsvm_needs_a_vegetation_type(case, dhsvm_bin, tmp_path):
+    values = {("VEGETATION", "Number of Vegetation Types"): "0"}
+    got = run_any(variant(case, tmp_path / "v", values=values), "pytest-veg-entry", dhsvm_bin)
+    assert got["exit_code"] == 8 and "No types defined in file" in got["log"]
+
+
+@pytest.mark.parametrize(("key", "text"), [
+    ("Fractional Coverage", "0"),
+    ("Aerodynamic Attenuation", "0"),
+    ("Minimum Resistance", "0 0"),
+    ("Rpc", "0 0"),
+    ("Root Zone Depths", ".06 0 .34"),
+    ("Number of Root Zones", "0"),
+    ("Overstory Monthly LAI", monthly(math.nan)),
+    ("Overstory Root Fraction", ".2 nan .4"),
+])
+def test_vegetation_values_that_end_in_nan(key, text, case, dhsvm_bin, tmp_path):
+    got = run_any(variant(case, tmp_path / "v", values=veg(key, text)), "pytest-veg-nan",
+                  dhsvm_bin)
+    assert ends_in_nan(got), got["log"][-500:]
+
+
+def test_cover_in_percent(case, baseline, short_baseline, dhsvm_bin, tmp_path):
+    mutated, _ = mutate_case(case, "cover-in-percent", tmp_path / "mut")
+    got = run_any(mutated, "pytest-cover", dhsvm_bin)
+    assert got["exit_code"] == 0 and not got["problems"]
+    assert got["warning_lines"] == short_baseline["warning_lines"]
+    trees = basin_total(got, "ActTransp.Story0")
+    assert trees > 50 * basin_total(short_baseline, "ActTransp.Story0")
+    # the water balance shows it after five days
+    longer = run_any(mutated, "pytest-cover5", dhsvm_bin, end=END)
+    assert abs(longer["mass_error_mm"]) > 100 * abs(baseline["mass_error_mm"])
+
+
+def test_a_vapour_pressure_deficit_in_kpa_stops_transpiration(case, short_baseline, dhsvm_bin,
+                                                             tmp_path):
+    mutated, _ = mutate_case(case, "vpd-in-kpa", tmp_path / "mut")
+    got = run_any(mutated, "pytest-vpd", dhsvm_bin)
+    assert got["exit_code"] == 0 and not got["problems"]
+    assert got["warning_lines"] == short_baseline["warning_lines"]
+    assert basin_total(short_baseline, *TRANSPIRATION) > 2  # mm in two days
+    assert basin_total(got, *TRANSPIRATION) < 0.01
+
+
+def test_resistances_in_the_wrong_order_go_unnoticed(case, short_baseline, dhsvm_bin, tmp_path):
+    low, high = (case.config.get("VEGETATION", f"{k} Resistance 1") for k in ("Minimum",
+                                                                             "Maximum"))
+    values = {**veg("Minimum Resistance", high), **veg("Maximum Resistance", low)}
+    got = run_any(variant(case, tmp_path / "v", values=values), "pytest-resist", dhsvm_bin)
+    assert got["exit_code"] == 0 and not got["problems"]
+    assert got["warning_lines"] == short_baseline["warning_lines"]
+    assert basin_total(got, *TRANSPIRATION) < 0.6 * basin_total(short_baseline, *TRANSPIRATION)
+
+
+SEASON = monthly(1.4, 1.4, 1.75, 2.8, 3.85, 3.85, 3.85, 3.85, 3.5, 2.45, 1.75, 1.4)
+
+
+def test_a_leaf_area_from_october_goes_unnoticed(case, dhsvm_bin, tmp_path):
+    # Chiwawa's leaf area is the same in every month, so give it a season first
+    season = variant(case, tmp_path / "season", values={
+        **veg("Overstory Monthly LAI", SEASON), **veg("Understory Monthly LAI", SEASON)})
+    right = run_any(season, "pytest-season", dhsvm_bin)
+    mutated, _ = mutate_case(DhsvmCase(season, case.workdir), "lai-from-october",
+                             tmp_path / "mut")
+    got = run_any(mutated, "pytest-season-oct", dhsvm_bin)
+    assert got["exit_code"] == right["exit_code"] == 0 and not got["problems"]
+    assert got["warning_lines"] == right["warning_lines"]
+    # October has the leaf area of July: more transpiration
+    assert basin_total(got, *TRANSPIRATION) > 1.02 * basin_total(right, *TRANSPIRATION)
+
+
+def test_an_understory_without_leaves_keeps_the_soil_from_evaporating(case, short_baseline,
+                                                                      dhsvm_bin, tmp_path):
+    bare = run_any(variant(case, tmp_path / "v", values=veg("Understory Monthly LAI",
+                                                            monthly(0))),
+                   "pytest-leafless", dhsvm_bin)
+    assert bare["exit_code"] == 0 and not bare["problems"]
+    assert basin_total(bare, "ActTransp.Story1", "SoilEvap") < 1e-9
+    assert basin_total(short_baseline, "ActTransp.Story1") > 2  # mm in two days
+
+
+def test_root_fractions_scale_the_transpiration(case, short_baseline, dhsvm_bin, tmp_path):
+    mutated, _ = mutate_case(case, "cumulative-root-fractions", tmp_path / "mut")
+    got = run_any(mutated, "pytest-roots", dhsvm_bin)
+    assert got["exit_code"] == 0 and not got["problems"]
+    assert got["warning_lines"] == short_baseline["warning_lines"]
+    right = basin_total(short_baseline, *TRANSPIRATION)
+    assert basin_total(got, *TRANSPIRATION) > 2 * right  # the fractions add up to 1.8 and 2.4
+    values = {**veg("Overstory Root Fraction", ".1 .2 .2"),
+              **veg("Understory Root Fraction", ".2 .3 0")}
+    half = run_any(variant(case, tmp_path / "v", values=values), "pytest-roots05", dhsvm_bin)
+    assert basin_total(half, *TRANSPIRATION) == pytest.approx(right / 2, rel=0.1)
+
+
+def test_a_class_called_glacier_gets_five_metres_of_snow(case, short_baseline, dhsvm_bin,
+                                                         tmp_path):
+    mutated, _ = mutate_case(case, "glacier-class", tmp_path / "mut")
+    got = run_any(mutated, "pytest-glacier", dhsvm_bin)
+    assert got["exit_code"] == 0 and "END OF MODEL RUN" in got["log"]
+    assert got["warning_lines"] == short_baseline["warning_lines"]
+    assert got["log"].count("resetting glacier swe") > 0.9 * case.mask.sum()
+    assert got["mass_error_mm"] > 4000
+    other = run_any(variant(case, tmp_path / "v", values=veg("Vegetation Description",
+                                                             "Perennial Ice/Snow")),
+                    "pytest-ice", dhsvm_bin)
+    assert other["outputs"] == short_baseline["outputs"]
+
+
+def impervious(case: DhsvmCase, out_dir: Path, records: np.ndarray, fraction: str) -> Path:
+    """Chiwawa with impervious area and a routing file."""
+    out_dir.mkdir()
+    np.savetxt(out_dir / "routing.txt", records, fmt="%d")
+    path = variant(case, out_dir, values=veg("Impervious Fraction", fraction))
+    text = path.read_text(encoding="latin-1")
+    anchor = "Number of Vegetation Types"
+    assert text.count(anchor) == 1
+    path.write_text(text.replace(
+        anchor, f"Impervious Surface Routing File = {out_dir / 'routing.txt'}\n{anchor}"),
+        encoding="latin-1")
+    return path
+
+
+@pytest.fixture(scope="module")
+def pnnl_routing(chiwawa) -> np.ndarray:
+    """The routing file that PNNL ships with Chiwawa, although the case does not use it."""
+    path = chiwawa / "TestCase" / "Chiwawa" / "input" / "surface.routing.txt"
+    return np.loadtxt(path, dtype=int)
+
+
+def test_impervious_area_sends_its_runoff_to_channels(case, pnnl_routing, short_baseline,
+                                                      dhsvm_bin, tmp_path):
+    q0 = short_baseline["mean_flow_m3_per_step"]["Chiwawa"]
+    got = run_any(impervious(case, tmp_path / "a", pnnl_routing, "0.05"), "pytest-paved",
+                  dhsvm_bin)
+    assert got["exit_code"] == 0 and not got["problems"]
+    assert got["mean_flow_m3_per_step"]["Chiwawa"] > 1.03 * q0
+    here = pnnl_routing.copy()
+    here[:, 2:] = here[:, :2]  # every cell keeps its own runoff
+    got = run_any(impervious(case, tmp_path / "b", here, "0.05"), "pytest-paved-here",
+                  dhsvm_bin)
+    assert got["exit_code"] == 0 and not got["problems"]
+    assert got["mean_flow_m3_per_step"]["Chiwawa"] < q0
+    lost = pnnl_routing.copy()
+    assert not case.mask[0, 0]
+    lost[:, 2:] = 0  # to a cell outside the basin
+    got = run_any(impervious(case, tmp_path / "c", lost, "0.05"), "pytest-paved-lost",
+                  dhsvm_bin)
+    assert got["exit_code"] == 0 and got["mass_error_mm"] < -5
+
+
+@pytest.mark.parametrize(("change", "status", "message"), [
+    (lambda r: r[:-1], 63, "Ran out of data in surface routing file"),
+    (lambda r: r[[1, 0, *range(2, len(r))]], 64, "Row column mismatch in surface routing file"),
+    (lambda r: r[:, [1, 0, 2, 3]], 64, "Row column mismatch in surface routing file"),
+])
+def test_dhsvm_stops_on_the_routing_file(change, status, message, case, pnnl_routing, dhsvm_bin,
+                                         tmp_path):
+    path = impervious(case, tmp_path / "v", change(pnnl_routing), "0.05")
+    got = run_any(path, "pytest-paved-file", dhsvm_bin)
+    assert got["exit_code"] == status and message in got["log"]
+    (tmp_path / "v" / "routing.txt").unlink()
+    got = run_any(path, "pytest-paved-none", dhsvm_bin)
+    assert got["exit_code"] == 3 and "This file was not found" in got["log"]
+
+
+def test_an_impervious_fraction_in_percent(case, pnnl_routing, short_baseline, dhsvm_bin,
+                                           tmp_path):
+    got = run_any(impervious(case, tmp_path / "v", pnnl_routing, "5"), "pytest-paved5",
+                  dhsvm_bin)
+    assert got["exit_code"] == 0 and "END OF MODEL RUN" in got["log"]
+    q0 = short_baseline["mean_flow_m3_per_step"]["Chiwawa"]
+    assert got["mean_flow_m3_per_step"]["Chiwawa"] > 1000 * q0
+
+
+def test_a_canopy_above_the_reference_height(case, short_baseline, dhsvm_bin, tmp_path):
+    mutated, _ = mutate_case(case, "canopy-height-cm", tmp_path / "mut")
+    assert ends_in_nan(run_any(mutated, "pytest-height-cm", dhsvm_bin))
+
+    def trees_of_20_m(reference: str) -> dict:
+        values = {**veg("Height", "20 0.5"), ("CONSTANTS", "Reference Height"): reference}
+        return run_any(variant(case, tmp_path / reference, values=values), "pytest-reference",
+                       dhsvm_bin)
+
+    assert ends_in_nan(trees_of_20_m("10"))  # as when the wind is given for 10 m
+    right, inside, negative = (trees_of_20_m(z) for z in ("75", "18", "15"))
+    for got in (right, inside, negative):
+        assert got["exit_code"] == 0 and not got["problems"]
+        assert got["warning_lines"] == short_baseline["warning_lines"]
+    assert basin_total(right, "TotalET") == pytest.approx(basin_total(inside, "TotalET"),
+                                                          rel=0.05)
+    assert basin_total(negative, "TotalET") < 0.1 * basin_total(right, "TotalET")
+    assert basin_total(negative, "ActTransp.Story1") < 0  # below 0.76 x 20 m
+
+
+def test_an_understory_of_height_0_transpires_too_much(case, short_baseline, dhsvm_bin,
+                                                      tmp_path):
+    got = run_any(variant(case, tmp_path / "v", values=veg("Height", "2.5 0")), "pytest-flat",
+                  dhsvm_bin)
+    assert got["exit_code"] == 0 and not got["problems"]
+    assert got["warning_lines"] == short_baseline["warning_lines"]
+    assert (basin_total(got, "ActTransp.Story1")
+            > 1.2 * basin_total(short_baseline, "ActTransp.Story1"))
+
+
 def test_every_mutation_has_a_dhsvm_experiment():
     runs = {"reverse-network", "jump", "force-wire",
             "cut-main-stem",  # these four: test_dhsvm_runs_mutants_without_complaint
@@ -680,7 +975,9 @@ def test_every_mutation_has_a_dhsvm_experiment():
             "cycle", "zero-length-record", "placeholder-classes", "float64-dem",
             "wide-channel", "nodata-soil", "state-extra-layer", "output-no-slash",
             "porosity-at-field-capacity", "soil-table-units", "extra-soil-layer",
-            "missing-soil-layer", "nan-soil-depth", "soil-depth-cm", "deep-cut"}
+            "missing-soil-layer", "nan-soil-depth", "soil-depth-cm", "deep-cut",
+            "cover-in-percent", "vpd-in-kpa", "lai-from-october", "cumulative-root-fractions",
+            "glacier-class", "canopy-height-cm"}
     assert runs | set(STOPS) == set(MUTATIONS)
 
 

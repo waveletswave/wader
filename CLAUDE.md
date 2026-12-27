@@ -25,7 +25,8 @@ independent of every generator, so that its verdicts can be trusted.
 2. **Every rule needs two tests:** a mutation test showing that the rule catches
    its error, and a test on a clean reference case showing that it raises no
    false alarm. Add the mutation operator to
-   `src/wader/models/dhsvm/mutate.py` and list it in the rule's `mutations`.
+   `src/wader/models/dhsvm/mutate.py` (or `mutate_vegetation.py`) and list it
+   in the rule's `mutations`.
 3. **Never commit reference data.** Fetch data from upstream at test time and
    cache it locally (`${WADER_CACHE:-~/.cache/wader}`). The pinned commit of
    DHSVM-PNNL has no license file. Upstream added one on 2026-12-19
@@ -51,7 +52,7 @@ independent of every generator, so that its verdicts can be trusted.
 - **Relative paths:** paths in a DHSVM INPUT file resolve against the directory
   DHSVM is started from, not against the INPUT file's directory.
 - **Rule IDs:** `DHSVM-<GROUP>-<NNN>`, where GROUP is one of CFG, MAP, NET,
-  SOIL, STA, MET or RUN. Keep the numbering of the brief's rule table.
+  SOIL, VEG, STA, MET or RUN. Keep the numbering of the brief's rule table.
 - **Levels and severities:**
   - L0: DHSVM stops with an error.
   - L1: DHSVM accepts the input, but the results are wrong, the input is
@@ -63,7 +64,7 @@ independent of every generator, so that its verdicts can be trusted.
 - **One rule owns one defect.** NET-001, NET-007 and NET-010 each cover one
   channel file (network, map, classes) and report everything that makes DHSVM
   reject that file, table errors included; NET-003 covers the links. SOIL-001
-  does the same for the soil table. Do not
+  and VEG-001 do the same for the soil table and the vegetation table. Do not
   report the same defect from two rules; raise `NotApplicable` and name the
   rule that owns it.
 - **Say what DHSVM does, and show it.** A finding says what DHSVM does with
@@ -112,9 +113,12 @@ src/wader/models/dhsvm/      config.py  INPUT parser (DHSVM semantics), dates
                              maps.py    which binary maps and state files DHSVM reads, and how many bytes
                              met.py     gridded-met file selection (InitGridMet port)
                              rules/     net.py (NET-*), channel.py (NET-008, NET-012),
-                                        map.py (MAP-*), soil.py (SOIL-*), sta.py (STA-*),
-                                        run.py (RUN-*)
-                             mutate.py  error-injection operators
+                                        map.py (MAP-*), soil.py (SOIL-*),
+                                        vegetation.py (VEG-*), sta.py (STA-*), run.py (RUN-*);
+                                        table.py reads and judges the numbers of the soil
+                                        and vegetation tables
+                             mutate.py  error-injection operators; mutate_vegetation.py has
+                                        those of the vegetation table
 src/wader/cli.py             wader check | rules | mutate | mutations
 cases/chiwawa/               fetch.py (sparse checkout), run.py (DHSVM run)
 scripts/                     build_dhsvm.sh, demo_reverse_network.sh

@@ -72,6 +72,7 @@ def test_c_int_and_c_float_follow_strtol_strtod():
     assert c_float("1e3") == 1000.0
     assert c_float("90.") == 90.0
     assert c_float("ninety") is None
+    assert (c_float("0x10"), c_float("-0X1.8p1"), c_float("0x")) == (16.0, -3.0, None)
 
 
 def test_with_value_keeps_everything_else():
@@ -100,6 +101,7 @@ def test_c_floats_reads_like_copyfloat():
     # GetInit.c:311-327: n numbers, one strtod after another
     assert c_floats("0.060 0.130 0.210", 3) == [0.06, 0.13, 0.21]
     assert c_floats("1e-1\t2", 2) == [0.1, 2.0]
+    assert c_floats("0x10 2", 2) == [16.0, 2.0]  # DHSVM reads hexadecimal numbers too
     assert c_floats("0.1 0.2", 3) is None  # a number is missing
     assert c_floats("0.1 0.2 0.3", 2) is None  # something follows the last one
     assert c_floats("0.1, 0.2", 2) is None

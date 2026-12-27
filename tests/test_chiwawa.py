@@ -130,6 +130,35 @@ def test_original_case_passes_the_soil_rules(chiwawa_input, chiwawa_workdir):
     assert cuts["median_ratio"] == pytest.approx(0.95, abs=1e-4) and cuts["max_ratio"] < 1
 
 
+def test_original_case_passes_the_vegetation_rules(chiwawa_input, chiwawa_workdir):
+    res = by_id(dhsvm.check(chiwawa_input, chiwawa_workdir))
+    for k in range(1, 7):
+        rule = res[f"DHSVM-VEG-00{k}"]
+        assert rule.outcome == Outcome.PASS and not rule.findings, rule.summary
+    table = res["DHSVM-VEG-001"].metrics
+    assert table["classes"] == 1 and "Radiation Attenuation" not in table["ranges"]
+    assert table["ranges"]["Vapor Pressure Deficit"] == [4000, 4000]
+    assert res["DHSVM-VEG-002"].metrics["highest"] == {"Overstory": 5, "Understory": 3}
+    assert res["DHSVM-VEG-003"].metrics["sums"] == {"Overstory": {1: 1.0},
+                                                    "Understory": {1: 1.0}}
+    assert res["DHSVM-VEG-006"].metrics == {"reference_height_m": 75, "canopy_heights_m": [2.5]}
+
+
+def test_pnnl_routing_file_for_impervious_area(chiwawa, chiwawa_input, chiwawa_workdir,
+                                               tmp_path):
+    """The case has a routing file that its INPUT does not name, as it has no impervious
+    area. With some, the file passes: it sends every cell's runoff to a channel."""
+    routing = chiwawa / "TestCase" / "Chiwawa" / "input" / "surface.routing.txt"
+    cfg = DhsvmCase(chiwawa_input, chiwawa_workdir).config
+    text = cfg.with_value("VEGETATION", "Impervious Fraction 1", "0.05").text
+    anchor = "Number of Vegetation Types"
+    (tmp_path / "INPUT").write_text(text.replace(
+        anchor, f"Impervious Surface Routing File = {routing}\n{anchor}"), encoding="latin-1")
+    res = dhsvm.check(tmp_path / "INPUT", chiwawa_workdir, rules=["VEG-005"]).results[0]
+    assert res.outcome == Outcome.PASS and not res.findings
+    assert res.metrics == {"basin_cells": 55046, "impervious_cells": 55046}
+
+
 def test_case_as_distributed_has_no_output_directory(chiwawa, chiwawa_input, chiwawa_workdir):
     """RUN-002 finds a real problem in the reference case: its INPUT names
     TestCase/Chiwawa/output/, which the repository does not contain. DHSVM stops on it
@@ -155,6 +184,12 @@ def test_run_002_passes_once_the_output_directory_exists(chiwawa_input, chiwawa_
 @pytest.mark.parametrize("name", [n for n in sorted(MUTATIONS) if n != "negative-outlet"])
 def test_mutations_are_caught(chiwawa_input, chiwawa_workdir, short_tmp, name):
     case = DhsvmCase(chiwawa_input, chiwawa_workdir)
+    if name == "lai-from-october":  # Chiwawa's leaf area has no season to move
+        cfg = case.config.with_value("VEGETATION", "Overstory Monthly LAI 1",
+                                     "1 1 1 2 4 5 5 5 4 2 1 1")
+        case = DhsvmCase(cfg.write(short_tmp / "INPUT"), chiwawa_workdir)
+        season = by_id(dhsvm.check(case.input_path, chiwawa_workdir))["DHSVM-VEG-002"]
+        assert season.outcome == Outcome.PASS
     mutated, m = mutate_case(case, name, short_tmp / "mut")
     res = by_id(dhsvm.check(mutated, chiwawa_workdir))
     for rid in m.info.targets:

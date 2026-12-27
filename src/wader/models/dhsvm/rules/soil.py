@@ -10,9 +10,6 @@ Source references are to pnnl/DHSVM-PNNL@e6f333d (DHSVM/sourcecode/).
 from __future__ import annotations
 
 import math
-from collections import defaultdict
-from collections.abc import Iterator
-from dataclasses import dataclass
 
 import numpy as np
 
@@ -20,7 +17,6 @@ from wader.core.rules import (
     CheckOutput,
     Evidence,
     Finding,
-    InputProblem,
     NotApplicable,
     RuleInfo,
     Severity,
@@ -28,12 +24,24 @@ from wader.core.rules import (
     register,
 )
 from wader.models.dhsvm.case import DhsvmCase
-from wader.models.dhsvm.config import DhsvmConfig, c_floats, c_int
+from wader.models.dhsvm.config import c_int
+from wader.models.dhsvm.rules.table import (
+    CAP,
+    EXIT_51,
+    Entry,
+    Table,
+    classes_in_basin,
+    ranges,
+    read_numbers,
+    rejections,
+    table_summary,
+    text,
+    type_count,
+    value_findings,
+)
 
 MODEL = "dhsvm"
 SRC = "DHSVM-PNNL@e6f333d "
-CAP = 20  # cells listed per finding
-EXIT_51 = "DHSVM stops ('Key not found or invalid entry', exit 51)"
 
 # ----------------------------------------------------------------- SOIL-001
 SOIL_001 = RuleInfo(
@@ -147,127 +155,71 @@ SOIL_001 = RuleInfo(
 )
 
 
-@dataclass(frozen=True)
-class _Entry:
-    """One entry of a soil class, in the order DHSVM reads them (InitTables.c:139-227)."""
-
-    key: str  # followed by the class number in the INPUT
-    unit: str
-    layered: bool = True  # one number per soil layer, or one per class
-    fraction: bool = False  # cannot be above 1
-    positive: bool = False  # 0 is not possible either
-    signed: bool = False  # a negative number is odd, not impossible
-    bound: str = ""  # the parameter that bounds the plausible values: "max_..." or "min_..."
-    units: str = ""  # what DHSVM wants and what tables give
-    zero: str = ""  # what 0 means, if DHSVM can use it
-    used_with: str = ""  # the option that decides whether DHSVM reads or uses the entry
-
-
 _CONDUCTIVITY = "DHSVM wants m/s; tables often give cm/h, mm/h or um/s"
 HEAT, INFILTRATION = "Sensible Heat Flux", "Infiltration"
-ENTRIES = (
-    _Entry("Lateral Conductivity", "m/s", layered=False, bound="max_lateral_conductivity_m_s",
-           units=_CONDUCTIVITY, zero="no water moves downslope in the soil"),
-    _Entry("Exponential Decrease", "1/m", layered=False, signed=True),
-    _Entry("Depth Threshold", "m", layered=False, signed=True),
-    _Entry("Maximum Infiltration", "m/s", layered=False, bound="max_infiltration_m_s",
-           units=_CONDUCTIVITY, zero="no water enters the soil"),
-    _Entry("Capillary Drive", "m", layered=False, bound="max_capillary_drive_m",
-           units="DHSVM wants metres; tables often give cm or mm", used_with=INFILTRATION),
-    _Entry("Surface Albedo", "", layered=False, fraction=True),
-    _Entry("Porosity", "", fraction=True),
-    _Entry("Pore Size Distribution", "", positive=True, bound="max_pore_size_distribution",
-           units="DHSVM wants the Brooks-Corey index lambda; Clapp and Hornberger's b, which "
-                 "many tables give, is about 1/lambda"),
-    _Entry("Bubbling Pressure", "m", bound="max_bubbling_pressure_m",
-           units="DHSVM wants metres of water, as a positive number; tables often give cm",
-           zero="bare soil does not evaporate"),
-    _Entry("Field Capacity", "", fraction=True),
-    _Entry("Wilting Point", "", fraction=True),
-    _Entry("Bulk Density", "kg/m3", bound="min_bulk_density_kg_m3",
-           units="DHSVM wants kg/m3; tables often give g/cm3", used_with=HEAT),
-    _Entry("Vertical Conductivity", "m/s", bound="max_vertical_conductivity_m_s",
-           units=_CONDUCTIVITY, zero="no water percolates"),
-    _Entry("Thermal Conductivity", "W/(m K)", positive=True, used_with=HEAT),
-    _Entry("Thermal Capacity", "J/(m3 K)", positive=True, bound="min_thermal_capacity_j_m3_k",
-           units="DHSVM wants J/(m3 K), which is about 1e6 for soil", used_with=HEAT),
+LAYER = "soil layer"
+ENTRIES = (  # in the order DHSVM reads them (InitTables.c:139-227)
+    Entry("Lateral Conductivity", "m/s", bound="max_lateral_conductivity_m_s",
+          units=_CONDUCTIVITY, zero="no water moves downslope in the soil"),
+    Entry("Exponential Decrease", "1/m", signed=True),
+    Entry("Depth Threshold", "m", signed=True),
+    Entry("Maximum Infiltration", "m/s", bound="max_infiltration_m_s",
+          units=_CONDUCTIVITY, zero="no water enters the soil"),
+    Entry("Capillary Drive", "m", bound="max_capillary_drive_m",
+          units="DHSVM wants metres; tables often give cm or mm", when=INFILTRATION),
+    Entry("Surface Albedo", fraction=True),
+    Entry("Porosity", per=LAYER, fraction=True),
+    Entry("Pore Size Distribution", per=LAYER, positive=True, bound="max_pore_size_distribution",
+          units="DHSVM wants the Brooks-Corey index lambda; Clapp and Hornberger's b, which "
+                "many tables give, is about 1/lambda"),
+    Entry("Bubbling Pressure", "m", per=LAYER, bound="max_bubbling_pressure_m",
+          units="DHSVM wants metres of water, as a positive number; tables often give cm",
+          zero="bare soil does not evaporate"),
+    Entry("Field Capacity", per=LAYER, fraction=True),
+    Entry("Wilting Point", per=LAYER, fraction=True),
+    Entry("Bulk Density", "kg/m3", per=LAYER, bound="min_bulk_density_kg_m3",
+          units="DHSVM wants kg/m3; tables often give g/cm3", when=HEAT),
+    Entry("Vertical Conductivity", "m/s", per=LAYER, bound="max_vertical_conductivity_m_s",
+          units=_CONDUCTIVITY, zero="no water percolates"),
+    Entry("Thermal Conductivity", "W/(m K)", per=LAYER, positive=True, when=HEAT),
+    Entry("Thermal Capacity", "J/(m3 K)", per=LAYER, positive=True,
+          bound="min_thermal_capacity_j_m3_k",
+          units="DHSVM wants J/(m3 K), which is about 1e6 for soil", when=HEAT),
 )
 
 
-@dataclass(frozen=True)
-class _Value:
-    """One number of the table, as DHSVM stores it (a C float)."""
-
-    cls: int
-    layer: int  # from 1; 0 for an entry with one number per class
-    number: float
-
-
-def _text(config: DhsvmConfig, key: str) -> str:
-    return config.get("SOILS", key, "") or ""
-
-
-def _names(classes: list[int]) -> str:
-    """``class 3``, ``classes 1, 2 and 5``; a long list is cut."""
-    if len(classes) == 1:
-        return f"class {classes[0]}"
-    shown = [str(c) for c in classes[:CAP]]
-    if len(classes) > CAP:
-        return f"classes {', '.join(shown)} and {len(classes) - CAP} more"
-    return f"classes {', '.join(shown[:-1])} and {shown[-1]}"
-
-
-def _grouped(problems: list[tuple[str, str, int]]) -> Iterator[tuple[str, str, list[int]]]:
-    """(entry, problem, classes) of problems given class by class."""
-    groups: dict[tuple[str, str], list[int]] = defaultdict(list)
-    for entry, problem, cls in problems:
-        groups[entry, problem].append(cls)
-    for (entry, problem), classes in groups.items():
-        yield entry, problem, classes
-
-
-def _read_table(case: DhsvmCase, n_types: int) -> tuple[dict[str, list[_Value]], list[Finding]]:
+def _read_table(case: DhsvmCase, n_types: int) -> tuple[Table, list[Finding]]:
     """The numbers of every entry DHSVM reads, and a finding for each one it rejects."""
     cfg = case.config
     dynamic = case.option(INFILTRATION)[:7] == "DYNAMIC"
-    table: dict[str, list[_Value]] = {e.key: [] for e in ENTRIES}
+    table: Table = {e.key: [] for e in ENTRIES}
     problems: list[tuple[str, str, int]] = []
     for cls in range(1, n_types + 1):
-        if not _text(cfg, f"Soil Description {cls}"):
+        if not text(cfg, "SOILS", f"Soil Description {cls}"):
             problems.append(("Soil Description", f"is missing or empty; {EXIT_51}", cls))
-        text = _text(cfg, f"Number of Soil Layers {cls}")
-        layers = c_int(text)
+        content = text(cfg, "SOILS", f"Number of Soil Layers {cls}")
+        layers = c_int(content)
         if layers is None:
-            what = f"= {text!r} is not an integer" if text else "is missing or empty"
+            what = f"= {content!r} is not an integer" if content else "is missing or empty"
             problems.append(("Number of Soil Layers", f"{what}; {EXIT_51}", cls))
         elif layers < 0:
             problems.append(("Number of Soil Layers", f"= {layers} is below 0; DHSVM stops "
                              "('Cannot allocate enough memory', exit 1)", cls))
         for e in ENTRIES:
-            count = layers if e.layered else 1
-            if count is None or count < 0 or (e.used_with == INFILTRATION and not dynamic):
+            count = layers if e.per else 1
+            if count is None or count < 0 or (e.when == INFILTRATION and not dynamic):
                 continue
-            text = _text(cfg, f"{e.key} {cls}")
-            numbers = c_floats(text, count)
-            if numbers is None:
-                want = f"{count} numbers, one per soil layer" if e.layered else "one number"
-                what = f"= {text!r} is not {want}" if text else "is missing or empty"
-                problems.append((e.key, f"{what}; {EXIT_51}", cls))
-                continue
-            with np.errstate(over="ignore"):
-                table[e.key] += [_Value(cls, k + 1 if e.layered else 0, float(np.float32(v)))
-                                 for k, v in enumerate(numbers)]
-    findings = [Finding(SOIL_001.id, Severity.ERROR,
-                        f"[SOILS] {entry} of soil {_names(classes)} {problem}",
-                        where={"entry": entry, "classes": classes}, level="L0")
-                for entry, problem, classes in _grouped(problems)]
-    return table, findings
+            numbers, problem = read_numbers(cfg, "SOILS", e, cls, count)
+            table[e.key] += numbers
+            if problem:
+                problems.append((e.key, problem, cls))
+    return table, list(rejections(SOIL_001.id, "SOILS", "soil", problems))
 
 
-def _order(table: dict[str, list[_Value]], used: set[int]) -> list[Finding]:
+def _order(table: Table, used: set[int]) -> list[Finding]:
     """Porosity >= field capacity >= wilting point (L0), and porosity not equal to field
     capacity (L1)."""
-    columns = [{(v.cls, v.layer): v.number for v in table[key]}
+    columns = [{(v.cls, v.at): v.number for v in table[key]}
                for key in ("Porosity", "Field Capacity", "Wilting Point")]
     mismatch, equal = [], []
     for at in columns[0]:
@@ -279,7 +231,7 @@ def _order(table: dict[str, list[_Value]], used: set[int]) -> list[Finding]:
         elif porosity == capacity and at[0] in used:
             equal.append((*at, porosity, capacity, wilting))
     out = []
-    for rows, level, text in (
+    for rows, level, message in (
         (mismatch, "L0", "porosity >= field capacity >= wilting point does not hold in soil {}; "
                          "DHSVM stops ('Soil Porosity, Field Capacity, Wilting Point mismatch', "
                          "exit 11)"),
@@ -292,108 +244,31 @@ def _order(table: dict[str, list[_Value]], used: set[int]) -> list[Finding]:
             more = f" and in {len(rows) - 1} more layers" if len(rows) > 1 else ""
             place = (f"class {cls}, layer {layer} ("
                      + ", ".join(f"{v:g}" for v in numbers) + f"){more}")
-            out.append(Finding(SOIL_001.id, Severity.ERROR, text.format(place),
+            out.append(Finding(SOIL_001.id, Severity.ERROR, message.format(place),
                                where={"layers": [list(r[:2]) for r in rows]},
                                values={"first": numbers}, level=level))
     return out
 
 
-def _judge(e: _Entry, v: float, bound: float | None) -> tuple[Severity, str] | None:
-    """What is wrong with one number: impossible (an error), or implausible (a warning)."""
-    if not math.isfinite(v):
-        return Severity.ERROR, "not a finite number"
-    if v < 0 and not e.signed:
-        return Severity.ERROR, "below 0, which is not possible"
-    if e.positive and v == 0:
-        return Severity.ERROR, "which is not possible"
-    if e.fraction and v > 1:
-        return Severity.ERROR, "above 1, which a fraction cannot be (a percentage?)"
-    if v < 0:
-        return Severity.WARNING, "below 0"
-    if e.zero and v == 0:
-        return Severity.WARNING, f"so {e.zero}. Was a small number rounded away?"
-    if bound is not None and e.bound.startswith("max_") and v > bound:
-        return Severity.WARNING, f"above {bound:g}. {e.units}"
-    if bound is not None and e.bound.startswith("min_") and v < bound:
-        return Severity.WARNING, f"below {bound:g}. {e.units}"
-    return None
-
-
-def _value_findings(case: DhsvmCase, table: dict[str, list[_Value]], used: set[int],
-                    params: dict) -> list[Finding]:
-    heat = case.flag(HEAT)
-    out = []
-    for e in ENTRIES:
-        bound = float(params[e.bound]) if e.bound else None
-        groups: dict[tuple[Severity, str], list[_Value]] = defaultdict(list)
-        for v in table[e.key]:
-            problem = _judge(e, v.number, bound) if v.cls in used else None
-            if problem:
-                groups[problem].append(v)
-        for (severity, text), values in groups.items():
-            numbers = [v.number for v in values]
-            low, high = min(numbers), max(numbers)
-            span = f"{low:g}" if low == high or low != low else f"{low:g} to {high:g}"
-            unused = e.used_with == HEAT and not heat
-            tail = (f". DHSVM does not use it here ({HEAT} is not TRUE)" if unused else
-                    "; DHSVM takes it without a message" if severity == Severity.ERROR else "")
-            out.append(Finding(
-                SOIL_001.id, Severity.INFO if unused else severity,
-                f"{e.key} of soil {_names(sorted({v.cls for v in values}))} is {span}"
-                f"{' ' + e.unit if e.unit else ''}, {text}{tail}",
-                where={"entry": e.key, "classes": sorted({v.cls for v in values}),
-                       "layers": sorted({v.layer for v in values if v.layer})},
-                values={"min": low, "max": high},
-                level="L1" if severity == Severity.ERROR else "L2"))
-    return out
-
-
-def _classes_in_basin(case: DhsvmCase, n_types: int) -> set[int]:
-    """The classes that occur in the basin; all of them if the maps cannot be read (they
-    have rules of their own)."""
-    every = set(range(1, n_types + 1))
-    try:
-        return every & {int(c) for c in np.unique(case.soil_type[case.mask])}
-    except InputProblem:
-        return every
-
-
 @register(MODEL, SOIL_001)
 def check_soil_001(case: DhsvmCase, params: dict) -> CheckOutput:
-    text = _text(case.config, "Number of Soil Types")
-    n_types = c_int(text)
-    if n_types is None or n_types < 1:
-        if n_types is None:
-            what = f"is {text!r}, not an integer; {EXIT_51}" if text else f"is missing; {EXIT_51}"
-        elif n_types == 0:
-            what = "is 0; DHSVM stops ('No types defined in file', exit 8)"
-        else:
-            what = f"is {n_types}; DHSVM stops ('Cannot allocate enough memory', exit 1)"
+    n_types, problem = type_count(case.config, "SOILS", "Number of Soil Types")
+    if problem:
         return CheckOutput("DHSVM rejects the soil table", [Finding(
-            SOIL_001.id, Severity.ERROR, f"[SOILS] Number of Soil Types {what}",
+            SOIL_001.id, Severity.ERROR, f"[SOILS] Number of Soil Types {problem}",
             where={"entry": "Number of Soil Types"}, level="L0")])
     table, findings = _read_table(case, n_types)
-    used = _classes_in_basin(case, n_types)
+    used = classes_in_basin(case, "soil_type", n_types)
     findings += _order(table, used)
-    findings += _value_findings(case, table, used, params)
+    unused = {} if case.flag(HEAT) else {
+        e.key: f"DHSVM does not use it here ({HEAT} is not TRUE)"
+        for e in ENTRIES if e.when == HEAT}
+    findings += value_findings(SOIL_001.id, "soil", ENTRIES, table, used, params, unused)
 
-    rejected = sum(f.level == "L0" for f in findings)
-    odd = sum(f.level != "L0" and f.severity > Severity.INFO for f in findings)
-    kinds = f"{n_types} soil class" + ("es" if n_types > 1 else "")
-    if len(used) < n_types:
-        kinds += f", {len(used)} of them in the basin"
-    if rejected:
-        summary = f"{kinds}: DHSVM rejects the table"
-    elif odd:
-        summary = (f"{kinds}: DHSVM accepts the table, but {odd} of its entries "
-                   f"{'is' if odd == 1 else 'are'} impossible or implausible")
-    else:
-        summary = f"{kinds}: DHSVM accepts the table, and its values are plausible"
-    ranges = {key: [min(v.number for v in values), max(v.number for v in values)]
-              for key, values in table.items() if values}
-    return CheckOutput(summary=summary, findings=findings,
+    return CheckOutput(summary=table_summary("soil", n_types, used, findings),
+                       findings=findings,
                        metrics={"classes": n_types, "classes_in_basin": sorted(used),
-                                "ranges": ranges})
+                                "ranges": ranges(table)})
 
 
 # ----------------------------------------------------------------- SOIL-002
@@ -546,7 +421,7 @@ def check_soil_003(case: DhsvmCase, params: dict) -> CheckOutput:
     known = depth[basin & finite]
     median = float(np.median(known)) if known.size else math.nan
     findings = []
-    for cells, severity, level, text in (
+    for cells, severity, level, message in (
         (missing, Severity.ERROR, "L1",
          "have no soil depth (NaN or infinity). DHSVM accepts them and computes with them: "
          "the water balance becomes NaN, without an error"),
@@ -559,7 +434,7 @@ def check_soil_003(case: DhsvmCase, params: dict) -> CheckOutput:
             row, col = (int(v) for v in places[0])
             findings.append(Finding(
                 SOIL_003.id, severity,
-                f"{len(places)} of {n} basin cells {text}; first at row {row}, column {col}",
+                f"{len(places)} of {n} basin cells {message}; first at row {row}, column {col}",
                 where={"n_cells": len(places),
                        "cells": [[int(r), int(c)] for r, c in places[:CAP]]},
                 values={"depth_there": float(depth[row, col]), "median_m": median},
