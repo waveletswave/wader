@@ -5,7 +5,8 @@ With ``[OPTIONS] Gridded Met data = TRUE``, ``InitGridMet`` (InitMetSources.c:
 
 1. lists every entry of ``[METEOROLOGY] Met File Path`` (``opendir``/``readdir``,
    :320-322) and parses ``<File Prefix>_<lat>_<lon>`` with ``sscanf("%f")``
-   (:313, :327);
+   (:313, :327), which does not look at what follows. The result of ``sscanf`` is not
+   tested, so an entry with another name gets the coordinates of the entry before it;
 2. converts (lat, lon) to UTM in the fixed ``UTM Zone`` with ``deg2utm``
    (:330; deg2utm.c:21-70, single-precision arithmetic);
 3. maps the point to a model cell, rounding half away from zero
@@ -99,18 +100,27 @@ class MetPoint:
     near_edge: bool  # within `tol` cells of a rounding boundary (checked both ways)
 
 
+_DECIMAL = r"([-+]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][-+]?[0-9]+)?)"
+
+
+def read_name(name: str, prefix: str) -> tuple[float, float] | None:
+    """Latitude and longitude in the name of a forcing file, as C floats; None if there are
+    none. Like ``sscanf(name, "<prefix>_%f_%f")`` it takes any text after them."""
+    m = re.match(re.escape(prefix) + "_" + _DECIMAL + "_" + _DECIMAL, name)
+    return (float(_F(m.group(1))), float(_F(m.group(2)))) if m else None
+
+
 def locate_met_files(names: list[str], prefix: str, zone: int, north: float, west: float,
                      cellsize: float, nrows: int, ncols: int, in_basin: np.ndarray,
                      tol: float = 1e-6) -> list[MetPoint]:
     """Model cell and in-basin status of each forcing file name (steps 1-4)."""
-    pattern = re.compile(re.escape(prefix) + r"_([-+0-9.eE]+)_([-+0-9.eE]+)$")
     dy = float(_F(cellsize))
     points = []
     for name in names:
-        m = pattern.match(name)
-        if not m:
+        place = read_name(name, prefix)
+        if place is None:
             continue
-        lat, lon = float(_F(float(m.group(1)))), float(_F(float(m.group(2))))
+        lat, lon = place
         east, northing = deg2utm(lat, lon, zone)
         fn = ((north - 0.5 * dy) - northing) / dy
         fe = (east - (west + 0.5 * dy)) / dy
