@@ -8,9 +8,11 @@ import numpy as np
 import pytest
 from conftest import (
     DOWN,
+    GRIDDED_ONLY,
     ORDER,
     REPO,
     SEGMENTS,
+    grid_the_forcing,
     make_synthetic_case,
     map_text,
     network_text,
@@ -47,6 +49,8 @@ def test_clean_case_passes_every_rule(synthetic):
 )
 def test_rule_catches_its_mutations(synthetic, tmp_path, rule_id, mutation):
     path, work = synthetic
+    if mutation in GRIDDED_ONLY:
+        grid_the_forcing(work)
     case = DhsvmCase(path, work)
     mutated_input, _ = mutate_case(case, mutation, tmp_path / "mut",
                                    SYNTHETIC_PARAMS.get(mutation))
