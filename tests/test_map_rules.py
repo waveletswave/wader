@@ -111,7 +111,7 @@ def test_shading_maps_are_read_month_by_month(work):
          "Shading data extension = bin\n"
          "Skyview data path    = input/shadow/SkyView.bin"),
         ("Model Start          = 10/01/1970-00", "Model Start          = 11/20/1970-00"),
-        ("Model End            = 10/02/1970-00", "Model End            = 02/01/1971-00"),
+        ("Model End            = 10/08/1970-00", "Model End            = 02/01/1971-00"),
     )
     case = DhsvmCase(work / "INPUT.synthetic", work)
     labels = [s.label for s in expected_maps(case)]

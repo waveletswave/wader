@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-from conftest import NCOLS, NROWS, STAMP
+from conftest import GRIDDED_ONLY, NCOLS, NROWS, STAMP, grid_the_forcing
 
 from wader.models.dhsvm.case import DhsvmCase
 from wader.models.dhsvm.config import DhsvmConfig
@@ -49,6 +49,8 @@ def test_topology_mutations_stay_readable_and_routable(synthetic, tmp_path, name
 @pytest.mark.parametrize("name", sorted(MUTATIONS))
 def test_a_mutant_differs_only_in_what_it_names(synthetic, short_tmp, name):
     path, work = synthetic
+    if name in GRIDDED_ONLY:
+        grid_the_forcing(work)
     case = DhsvmCase(path, work)
     new_input, m = mutate_case(case, name, short_tmp / "mut", SYNTHETIC_PARAMS.get(name))
     assert (m.files or m.values) and m.changes and m.info.dhsvm

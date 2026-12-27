@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from wader.core import Report, run_rule, select_rules
-from wader.models.dhsvm import mutate_vegetation as _mutations  # noqa: F401  (registers them)
+from wader.models.dhsvm import mutate_forcing, mutate_vegetation  # noqa: F401  (registers them)
 from wader.models.dhsvm import rules as _rules  # noqa: F401  (registers the rules)
 from wader.models.dhsvm.case import DhsvmCase
 

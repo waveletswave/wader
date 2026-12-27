@@ -8,6 +8,7 @@ directory; it defaults to the current directory, like DHSVM.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from datetime import datetime
 from functools import cached_property
@@ -17,6 +18,7 @@ import numpy as np
 
 from wader.core.rules import InputProblem, NotApplicable
 from wader.models.dhsvm.config import ConfigError, DhsvmConfig, c_floats, scan_date
+from wader.models.dhsvm.forcing import Forcing
 from wader.models.dhsvm.io import (
     DEM_DTYPE,
     MASK_DTYPE,
@@ -272,6 +274,12 @@ class DhsvmCase:
         the unconditional copy on line 103."""
         return self.config.get("OUTPUT", "Initial State Directory", "") or ""
 
+    # ----------------------------------------------------------- weather
+    @cached_property
+    def forcing(self) -> Forcing:
+        """The stations and their files."""
+        return Forcing(self)
+
     # -------------------------------------------------------------- time
     @cached_property
     def period(self) -> tuple[datetime, datetime]:
@@ -293,7 +301,8 @@ class DhsvmCase:
         Calendar.c:403-405)."""
         with self._guard("[TIME] Time Step"):
             hours = np.float32(self.config.get_float("TIME", "Time Step"))  # a C float
-            seconds = int(hours * np.float32(3600))
+            step = float(hours * np.float32(3600))
+            seconds = int(step) if math.isfinite(step) else 0
         if seconds <= 0 or 86400 % seconds:
             raise InputProblem(f"[TIME] Time Step of {seconds} s does not divide a day; "
                                "DHSVM stops (Calendar.c:403-405)")

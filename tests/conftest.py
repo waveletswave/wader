@@ -6,9 +6,11 @@ unless WADER_REQUIRE_CASES=1 (set in CI), in which case they fail.
 
 from __future__ import annotations
 
+import math
 import os
 import shutil
 import tempfile
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -33,7 +35,7 @@ DOWN = {1: 3, 2: 3, 3: 5, 4: 5, 5: None, 6: 5}
 ORDER = {1: 1, 2: 1, 3: 2, 4: 1, 5: 3, 6: 1}
 LENGTH = {1: 120.0, 2: 170.0, 3: 150.0, 4: 170.0, 5: 210.0, 6: 72.4}
 
-INPUT_TEMPLATE = """\
+_INPUT = """\
 # Synthetic DHSVM setup for wader tests (only the entries wader reads)
 [OPTIONS]                     # Model options
 Format               = BIN    # BIN, BYTESWAP or NETCDF
@@ -46,8 +48,18 @@ Shading              = FALSE
 Canopy Gapping       = FALSE
 Canopy radiation attenuation mode = FIXED
 Variable Light Transmittance = FALSE
+MM5                  = FALSE
+Interpolation        = INVDIST
+Outside              = FALSE
+Precipitation Source = STATION
+Precipitation Separation = FALSE
+Wind Source          = STATION
+Temperature lapse rate = CONSTANT
+Precipitation lapse rate = CONSTANT
 [AREA]
 Center Latitude      = 45.0
+Center Longitude     = -123.0
+Time Zone Meridian   = -120.0
 Extreme North        = 5000480.0
 Extreme West         = 500000.0
 Number of Rows       = 16
@@ -56,13 +68,15 @@ Grid spacing         = 30
 [TIME]
 Time Step            = 3
 Model Start          = 10/01/1970-00
-Model End            = 10/02/1970-00
+Model End            = 10/08/1970-00
 [CONSTANTS]
 Ground Roughness     = 0.02
 Reference Height     = 40.0
 Outside Basin Value  = 0
 Rain Threshold       = -0.5
 Snow Threshold       = 0.5
+Temperature Lapse Rate = -0.0065
+Precipitation Lapse Rate = 0.001
 [TERRAIN]
 DEM File             = input/dem.bin
 Basin Mask File      = input/mask.bin
@@ -137,6 +151,8 @@ Understory Monthly Alb 2 = 0.2 0.2 0.2 0.2 0.2 0.2 0.2 0.2 0.2 0.2 0.2 0.2
 Number of Root Zones 2 = 3
 Root Zone Depths 2   = 0.10 0.20 0.30
 Understory Root Fraction 2 = 0.40 0.60 0.00
+[METEOROLOGY]
+{stations}
 [OUTPUT]
 Output Directory     = output/
 Initial State Directory = state/
@@ -146,6 +162,11 @@ SOIL_DEPTH = 1.5  # m, everywhere (also outside the basin mask)
 ROOT_DEPTH = 0.75  # m, total of vegetation class 1, the only class on the map
 STAMP = "10.01.1970.00.00.00"  # Model Start, as in state file names
 STATE_SETS = {"Interception": 5, "Snow": 8, "Soil": 10}  # 2 canopy layers, 3 soil layers
+START, STEP = datetime(1970, 10, 1), 3  # Model Start and Time Step, h
+STATIONS = {"Ridge": (2, 2), "Valley": (8, 6), "Mouth": (14, 8)}  # name: (row, col)
+POINTS = {  # the same places as names of gridded forcing files, in UTM zone 10
+    "Ridge": "data_45.15712_-122.99904", "Valley": "data_45.15550_-122.99752",
+    "Mouth": "data_45.15388_-122.99676"}
 
 
 def synthetic_dem() -> np.ndarray:
@@ -177,6 +198,69 @@ def map_text() -> str:
     return "\n".join(lines) + "\n"
 
 
+def forcing_records(days: int = 8, hours: float = STEP) -> list[list[str]]:
+    """Weather that could be: warmest at 15 h, light from 6 to 18 h with its middle at noon, and
+    rain on two days. Each record is a date and air temperature, wind speed, relative humidity,
+    shortwave, longwave and precipitation."""
+    out = []
+    for k in range(round(days * 24 / hours)):
+        begin = START + timedelta(hours=k * hours)
+        middle = (k * hours + hours / 2) % 24
+        warm = 10 + 5 * math.sin(math.pi * (middle - 9) / 12)
+        light = 600 * max(0.0, math.sin(math.pi * (middle - 6) / 12))
+        rain = 0.0002 * hours if begin.day in (2, 5) else 0.0
+        out.append([f"{begin:%m/%d/%Y-%H}" + (f":{begin:%M}" if begin.minute else ""),
+                    f"{warm:.3f}", "2.0", "70.0", f"{light:.2f}", "300.0", f"{rain:.5f}"])
+    return out
+
+
+def write_records(path: Path, records: list[list[str]]) -> None:
+    path.write_text("".join(" ".join(r) + "\n" for r in records))
+
+
+def station_entries(places: dict[str, tuple[float, float, float]]) -> str:
+    """The entries of [METEOROLOGY] for stations {name: (north, east, elevation)}."""
+    lines = [f"Number of Stations   = {len(places)}"]
+    for i, (name, (north, east, elevation)) in enumerate(places.items(), 1):
+        lines += [f"Station Name {i}       = {name}", f"North Coordinate {i}   = {north}",
+                  f"East Coordinate {i}    = {east}", f"Elevation {i}          = {elevation}",
+                  f"Station File {i}       = input/{name.lower()}.txt"]
+    return "\n".join(lines)
+
+
+def station_places() -> dict[str, tuple[float, float, float]]:
+    """The stations of the synthetic case, each in the middle of its cell."""
+    dem = synthetic_dem()
+    return {name: (5000480.0 - (r + 0.5) * CELL, 500000.0 + (c + 0.5) * CELL, float(dem[r, c]))
+            for name, (r, c) in STATIONS.items()}
+
+
+INPUT_TEMPLATE = _INPUT.replace("{stations}", station_entries(station_places()))
+
+
+def grid_the_forcing(root: Path) -> None:
+    """Give the synthetic case under ``root`` its forcing as a folder of files, one for each
+    point of a grid, instead of as stations of the INPUT."""
+    folder = root / "input" / "forcing"
+    folder.mkdir()
+    for name, point in POINTS.items():
+        shutil.move(root / "input" / f"{name.lower()}.txt", folder / point)
+    path = root / "INPUT.synthetic"
+    text = path.read_text().replace("Gridded Met data     = FALSE", "Gridded Met data     = TRUE")
+    text = text.replace(station_entries(station_places()), """\
+Extreme North Lat    = 45.2
+Extreme South Lat    = 45.1
+Extreme East Lon     = -122.9
+Extreme West Lon     = -123.1
+Number of Grids      = 5
+GRID_DECIMAL         = 5
+Met File Path        = input/forcing/
+File Prefix          = data
+UTM Zone             = 10""")
+    assert "Number of Grids" in text and "Station Name" not in text
+    path.write_text(text)
+
+
 def make_synthetic_case(root: Path, down: dict | None = None, order: dict | None = None,
                         outlet_text: str = "0") -> Path:
     """Write the synthetic case under ``root`` and return its INPUT path.
@@ -199,6 +283,8 @@ def make_synthetic_case(root: Path, down: dict | None = None, order: dict | None
             root / "state" / f"{kind}.State.{STAMP}.bin")
     (root / "state" / f"Channel.State.{STAMP}").write_text(
         "".join(f"{sid:12d} {0.0:12g}\n" for sid in sorted(SEGMENTS)))
+    for name in STATIONS:
+        write_records(inp / f"{name.lower()}.txt", forcing_records())
     path = root / "INPUT.synthetic"
     path.write_text(INPUT_TEMPLATE)
     return path
@@ -217,6 +303,9 @@ def short_tmp():
 def synthetic(tmp_path: Path) -> tuple[Path, Path]:
     """(INPUT path, working directory) of a clean synthetic case."""
     return make_synthetic_case(tmp_path), tmp_path
+
+
+GRIDDED_ONLY = ("stray-forcing-file",)  # mutations that need gridded forcing
 
 
 # ------------------------------------------------------- reference data

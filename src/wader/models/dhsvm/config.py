@@ -146,6 +146,9 @@ def c_floats(text: str, n: int) -> list[float] | None:
     return out if pos == len(text) else None
 
 
+_EPOCH = datetime(1970, 1, 1).toordinal()
+
+
 def _atoi(text: str) -> int:
     m = re.match(r"[ \t\n\v\f\r]*([+-]?[0-9]+)", text)
     return int(m.group(1)) if m else 0
@@ -158,6 +161,24 @@ def scan_date(text: str) -> datetime | None:
     read as month, day, year and then, if present, hour, minute and second. The
     usual form is ``MM/DD/YYYY-HH``.
     """
+    numbers = _date_numbers(text)
+    # DHSVM takes any year, also 0, which "7.5e-06" gives (July 5th, 06 h)
+    return datetime(*numbers) if numbers and 1 <= numbers[0] <= 9999 else None
+
+
+def scan_seconds(text: str) -> int | None:
+    """The same date, of any year, in seconds since 1970."""
+    numbers = _date_numbers(text)
+    if numbers is None:
+        return None
+    year, month, day, hour, minute, second = numbers
+    cycles, year = divmod(year - 2000, 400)  # of the calendar, 146,097 days each
+    days = datetime(2000 + year, month, day).toordinal() - _EPOCH + 146097 * cycles
+    return ((days * 24 + hour) * 60 + minute) * 60 + second
+
+
+def _date_numbers(text: str) -> tuple[int, int, int, int, int, int] | None:
+    """Year, month, day, hour, minute and second, or None if DHSVM rejects the date."""
     numbers: list[int] = []  # filled from the end of the string, as in the C code
     end = len(text)
     for i in range(len(text) - 1, 0, -1):
@@ -169,10 +190,11 @@ def scan_date(text: str) -> datetime | None:
         return None
     month, day, year, *rest = reversed(numbers)
     hour, minute, second = (rest + [0, 0, 0])[:3]
-    try:  # the range checks of Calendar.c:150-159
-        return datetime(year, month, day, hour, minute, second)
+    try:  # the range checks of Calendar.c:150-159; a year of the same length
+        datetime(2000 + year % 400, month, day, hour, minute, second)
     except ValueError:
         return None
+    return year, month, day, hour, minute, second
 
 
 class DhsvmConfig:
