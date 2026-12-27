@@ -8,7 +8,8 @@ runs two days (to 10/03/1970-00), or stops at start-up, and backs DHSVM-NET-001/
 010/012 and DHSVM-MAP-001; the third does the same for DHSVM-MAP-002/003, DHSVM-STA-001 and
 DHSVM-RUN-002, the fourth for DHSVM-SOIL-001/002/003 and DHSVM-NET-008, the fifth for
 DHSVM-VEG-001 to 006, and the sixth, again over five days, for DHSVM-NET-014. The last tests
-record upstream behaviour that no rule uses yet.
+record upstream behaviour that no rule uses yet. The experiments on the weather, the clock and
+the period are in ``test_dhsvm_forcing.py``.
 """
 
 from __future__ import annotations
@@ -195,6 +196,9 @@ STOPS = {
     "missing-output-dir": (3, "Cannot open file: no-such-directory/Aggregated.Values"),
 }
 KEEP_OUTPUT = {"missing-output-dir"}  # mutants of the Output Directory entry itself
+FORCING_MUTATIONS = {  # test_dhsvm_forcing.py runs DHSVM on these
+    "stations-beside-the-grid", "stray-forcing-file", "rain-in-mm", "temperature-in-kelvin",
+    "gap-in-forcing", "finer-forcing", "lapse-rate-sign", "meridian-of-utc", "end-before-start"}
 
 
 @pytest.mark.parametrize("mutation", sorted(STOPS))
@@ -1125,7 +1129,7 @@ def test_every_mutation_has_a_dhsvm_experiment():
             "missing-soil-layer", "nan-soil-depth", "soil-depth-cm", "deep-cut",
             "cover-in-percent", "vpd-in-kpa", "lai-from-october", "cumulative-root-fractions",
             "glacier-class", "canopy-height-cm", "pit-in-dem"}
-    assert runs | set(STOPS) == set(MUTATIONS)
+    assert runs | set(STOPS) | FORCING_MUTATIONS == set(MUTATIONS)
 
 
 # ====================================================================================
