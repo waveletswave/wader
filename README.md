@@ -18,8 +18,8 @@ relies on, with a source location in
 that behaviour was verified in the source, verified by running DHSVM, reported
 by others, or not yet verified.
 
-Status: pre-alpha. Eighteen rules so far, for the stream network files, the binary maps, the
-soil, the model state and the output directory; see below.
+Status: pre-alpha. Twenty-four rules so far, for the stream network files, the binary maps,
+the soil, the vegetation, the model state and the output directory; see below.
 
 ## Install
 
@@ -65,6 +65,12 @@ Exit codes: 0 no error findings, 1 error findings (`--strict`: warnings too),
 | DHSVM-SOIL-002 | Every cell's soil class has as many layers as its vegetation class has root zones. DHSVM does not compare the two | L1 | `extra-soil-layer`, `missing-soil-layer` |
 | DHSVM-SOIL-003 | Every basin cell has a soil depth (no NaN, which DHSVM accepts), and it is a plausible number of metres | L1/L2 | `nan-soil-depth`, `soil-depth-cm` |
 | DHSVM-STA-001 | The interception, snow and soil state files that DHSVM restores at start-up exist under the names it builds and hold exactly the data sets it reads for the setup's canopy and soil layers. A short file stops DHSVM; a long one is read without a message, with variables taken from the wrong data sets | L0/L1 | `truncate-state`, `state-extra-layer` |
+| DHSVM-VEG-001 | DHSVM accepts the vegetation table: every entry that it reads for the class's canopy layers and the radiation scheme is there, with one number per canopy layer, root zone or month. No fraction is above 1, nothing that DHSVM divides by is 0, no minimum resistance is above the maximum, and the values are plausible in the units DHSVM wants (Pa, m) | L0/L1/L2 | `cover-in-percent`, `vpd-in-kpa` |
+| DHSVM-VEG-002 | The overstory has leaf area in every month, otherwise DHSVM stops; the leaf areas are plausible, and highest in the growing season: DHSVM reads January first | L0/L1/L2 | `leafless-overstory`, `lai-from-october` |
+| DHSVM-VEG-003 | The root fractions of every canopy layer add up to 1. DHSVM does not test that, and multiplies the transpiration by the sum | L1 | `cumulative-root-fractions` |
+| DHSVM-VEG-004 | No basin cell has a vegetation class whose name begins with "Glacier", unless the basin has glaciers: DHSVM puts 5 m of snow water into such cells | L1 | `glacier-class` |
+| DHSVM-VEG-005 | If a vegetation class has impervious area, the routing file exists, lists every basin cell row by row, and sends the runoff to cells with a channel | L0/L1 | `impervious-without-file` |
+| DHSVM-VEG-006 | The canopy fits the wind profile: the trunk space ends above the understory, otherwise DHSVM stops; every height is above 0; and the wind reference height is above the canopy | L0/L1/L2 | `canopy-height-cm` |
 
 Levels: L0 = DHSVM stops with an error; L1 = DHSVM accepts the input but results
 are wrong, the input is silently changed, or the run crashes; L2 = physical
@@ -92,6 +98,13 @@ DHSVM `e6f333d` on the Chiwawa case with one thing changed
 | Nine basin cells have a soil depth of NaN | exit 0, same warnings; the mass balance error is NaN. The hydrograph does not show it: in a run over one year, made by hand, the outlet flow is 0.02% lower | SOIL-003 |
 | The soil depth is in centimetres | exit 0, same warnings, small mass balance error. In a run over one year, made by hand, the outlet loses 92% of its flow | SOIL-003 |
 | The cut heights of the main stem are twice the soil depth | exit 0; the output is the same, byte for byte, as with 0.95 x soil depth in the file | NET-008 |
+| The vapour pressure deficit in the vegetation table is in kPa, 4 for 4000 Pa | exit 0, same warnings, small mass balance error; nothing transpires. In a run over one year, made by hand, the outlet has 8% more flow, and 19% more from November to March | VEG-001 |
+| The fractional coverage of the overstory is in percent | exit 0 after two days, while the trees transpire over 50 times as much. In a run over one year, made by hand, DHSVM stops after 24 days with an unrelated error 47 | VEG-001 |
+| The understory has a leaf area of 0 in every month | exit 0, same warnings; neither the understory nor the soil below it loses water to the air. In a run over one year, made by hand, the outlet has 8% more flow, and 23% more from November to March | VEG-002 |
+| The root fractions are cumulative (0.2 0.6 1.0) | exit 0, same warnings; over twice the transpiration in two days. In a run over one year, made by hand, the outlet has 9% less flow, and 13% less from November to March | VEG-003 |
+| The vegetation class is called "Glacier" | exit 0, same warnings; DHSVM puts 5 m of snow water into 98% of the basin, 4,899 mm of mass balance error. In a run over one year, made by hand, the outlet has 4.2 times the flow | VEG-004 |
+| The routing file of impervious area sends the runoff to a cell outside the basin | exit 0; the water is lost, 11 mm of mass balance error in two days for 5% impervious area | VEG-005 |
+| The trees are 20 m high, and the wind reference height is 10 m | exit 0 with a water balance of NaN, or a stop with an unrelated error 47 | VEG-006 |
 | `Output Directory` lacks its final `/` | exit 0; the output is written next to the directory, as `outputStreamflow.Only` and so on | RUN-002 |
 
 wader also reports two things in the Chiwawa test case as distributed. Its
