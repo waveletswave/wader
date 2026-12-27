@@ -11,6 +11,7 @@ from wader.models.dhsvm.config import (
     c_int,
     make_key_string,
     scan_date,
+    scan_seconds,
     strip_line,
 )
 
@@ -95,6 +96,18 @@ def test_scan_date_follows_sscandate():
     assert scan_date("10/01/1970-24") is None  # hours are 0..23
     assert scan_date("1970-10") is None  # fewer than three numbers
     assert scan_date("1970-10-01") is None  # read as month 1970
+
+
+def test_a_date_in_seconds():
+    for when in (datetime(1970, 1, 1), datetime(1999, 12, 31, 23, 59, 59), datetime(1, 3, 1),
+                 datetime(2000, 2, 29, 6), datetime(1900, 3, 1), datetime(9999, 12, 31)):
+        text = f"{when.month}/{when.day}/{when.year}-{when.hour}:{when.minute}:{when.second}"
+        assert scan_seconds(text) == (when - datetime(1970, 1, 1)).total_seconds(), when
+    # years that Python does not have
+    assert scan_date("7.5e-06") is None  # July 5th of the year 0, 06 h
+    assert scan_seconds("7.5e-06") == scan_seconds("07/05/400-06") - 146097 * 86400
+    assert scan_seconds("1/1/10000-00") - scan_seconds("12/31/9999-00") == 86400
+    assert scan_seconds("2/30/0-00") is None and scan_seconds("5") is None
 
 
 def test_c_floats_reads_like_copyfloat():
