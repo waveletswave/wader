@@ -6,8 +6,9 @@ experimental evidence (status ``verified-experiment``) that the rules cite. The 
 group runs five days (to 10/06/1970-00) and backs DHSVM-NET-004/005/006/013; the second
 runs two days (to 10/03/1970-00), or stops at start-up, and backs DHSVM-NET-001/003/007/
 010/012 and DHSVM-MAP-001; the third does the same for DHSVM-MAP-002/003, DHSVM-STA-001 and
-DHSVM-RUN-002, the fourth for DHSVM-SOIL-001/002/003 and DHSVM-NET-008, and the fifth for
-DHSVM-VEG-001 to 006. The last tests record upstream behaviour that no rule uses yet.
+DHSVM-RUN-002, the fourth for DHSVM-SOIL-001/002/003 and DHSVM-NET-008, the fifth for
+DHSVM-VEG-001 to 006, and the sixth, again over five days, for DHSVM-NET-014. The last tests
+record upstream behaviour that no rule uses yet.
 """
 
 from __future__ import annotations
@@ -21,10 +22,11 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from conftest import REPO
+from conftest import REPO, _missing
 
 from wader.cache import chiwawa_dir
 from wader.models.dhsvm.case import DhsvmCase
+from wader.models.dhsvm.flow import EIGHT, FOUR, dead_ends, flow_directions
 from wader.models.dhsvm.io import replace_token, rewrite_network
 from wader.models.dhsvm.maps import state_files
 from wader.models.dhsvm.mutate import MUTATIONS, mutate_case
@@ -968,6 +970,151 @@ def test_an_understory_of_height_0_transpires_too_much(case, short_baseline, dhs
             > 1.2 * basin_total(short_baseline, "ActTransp.Story1"))
 
 
+# ====================================================================================
+# Five days: where the water stands that reaches no channel (NET-014).
+# ====================================================================================
+DEM = ("TERRAIN", "DEM File")
+
+
+@pytest.fixture(scope="module")
+def dhsvm_directions(dhsvm_bin, tmp_path_factory):
+    """DHSVM's own function for the flow directions, as a program: returns for a DEM and a mask
+    the share that each neighbour takes, (rows, columns, neighbours)."""
+    source = dhsvm_bin.resolve().parents[1] / "src" / "DHSVM" / "sourcecode"
+    compiler = shutil.which("cc") or shutil.which("gcc")
+    if not (source / "SlopeAspect.c").is_file() or compiler is None:
+        _missing("DHSVM's source beside its executable (scripts/build_dhsvm.sh) or a C compiler")
+    tmp = tmp_path_factory.mktemp("directions")
+    program = tmp / "directions"
+    subprocess.run([compiler, "-O3", "-w", f"-I{source}", "-o", str(program),
+                    str(REPO / "tests" / "dhsvm_directions.c"),
+                    *(str(source / f"{name}.c") for name in ("SlopeAspect", "globals",
+                                                             "ReportError", "equal")), "-lm"],
+                   check=True, capture_output=True, text=True)
+
+    def run(dem, mask_values, outside, cellsize, neighbours):
+        dem.astype("<f4").tofile(tmp / "dem")
+        mask_values.astype("u1").tofile(tmp / "mask")
+        subprocess.run([str(program), str(tmp / "dem"), str(tmp / "mask"),
+                        *map(str, dem.shape), repr(float(cellsize)), str(neighbours),
+                        str(outside), str(tmp / "out")], check=True, stdout=subprocess.DEVNULL)
+        numbers = np.fromfile(tmp / "out", dtype="<i4").reshape(*dem.shape, 9)
+        total = numbers[..., 8:]
+        return np.divide(numbers[..., :neighbours], total,
+                         out=np.zeros((*dem.shape, neighbours)), where=total > 0)
+    return run
+
+
+@pytest.mark.parametrize("neighbours", [4, 8])
+def test_flow_directions_are_those_of_dhsvm(neighbours, case, dhsvm_directions):
+    """In every cell, on Chiwawa and on random DEMs: rough ones, whole metres with flats and
+    ties, rises around 0.001, cells at sea level, and a mask that holds 255 outside."""
+    steps = {4: FOUR, 8: EIGHT}[neighbours]
+
+    def compare(dem, mask_values, outside, cellsize):
+        ours = flow_directions(dem, mask_values, outside, cellsize, neighbours)
+        theirs = dhsvm_directions(dem, mask_values, outside, cellsize, neighbours)
+        assert (np.abs(theirs[ours.cells[:, 0], ours.cells[:, 1]] - ours.share) < 1e-12).all()
+        return len(ours.cells)
+
+    assert compare(case.dem, case.mask_values, 0, 90.0) == 55046
+    rng = np.random.default_rng(5)
+    compared = 0
+    for k in range(240):
+        shape = rows, cols = tuple(rng.integers(4, 26, 2))
+        dem = rng.random(shape) * (300, 6, 0.3, 40)[k % 4]
+        if k % 4 in (1, 3):
+            dem = np.round(dem) - (20 if k % 4 == 3 else 0)
+        elif k % 4 == 2:
+            dem += 1000 + 0.02 * np.add.outer(np.arange(rows), np.arange(cols))
+        basin = rng.random(shape) < (1, 0.9, 0.75)[k % 3]
+        # DHSVM writes outside its array for a basin cell without a neighbour in the basin
+        around = np.pad(basin, 1)
+        near = sum(around[1 + r:1 + r + rows, 1 + c:1 + c + cols] for r, c in steps.tolist())
+        basin &= near > 0
+        near = sum(np.pad(basin, 1)[1 + r:1 + r + rows, 1 + c:1 + c + cols]
+                   for r, c in steps.tolist())
+        if (basin & (near == 0)).any() or not basin.any():
+            continue
+        outside = (0, 0, 255)[k // 4 % 3]
+        compared += compare(dem, np.where(basin, 1, outside).astype("u1"), outside,
+                            float(rng.choice([10, 28.15774, 30, 90])))
+    assert compared > 20_000
+
+
+def with_state(input_path: Path, workdir: Path, out_dir: Path) -> Path:
+    """The same setup, with the model state written after five days."""
+    return variant(DhsvmCase(input_path, workdir), out_dir, values={
+        ("OUTPUT", "Number of Model States"): "1", ("OUTPUT", "State Date 1"): END})
+
+
+def water_on_the_ground(got: dict, case: DhsvmCase) -> np.ndarray:
+    """The last data set of the soil state: surface water in m, in the cells of the basin."""
+    [data] = [b for name, b in got["outputs"].items() if name.startswith("Soil.State.10.06")]
+    maps = np.frombuffer(data, dtype="<f4").reshape(-1, case.grid.nrows, case.grid.ncols)
+    return maps[-1][case.mask]
+
+
+def cells_of_dead_ends(case: DhsvmCase) -> np.ndarray:
+    channel = np.zeros(case.mask.shape, dtype=bool)
+    channel[case.stream_map.row, case.stream_map.col] = True
+    ways = flow_directions(case.dem, case.mask_values, case.outside_basin_value,
+                           case.grid.cellsize, case.routing_neighbours)
+    found = np.zeros(len(ways.cells), dtype=bool)
+    for end in dead_ends(ways, channel[case.mask]):
+        found[end.cells] = True
+    return found
+
+
+@pytest.fixture(scope="module")
+def five_days(case, chiwawa_input, chiwawa_workdir, dhsvm_bin, tmp_path_factory):
+    path = with_state(chiwawa_input, chiwawa_workdir, tmp_path_factory.mktemp("five"))
+    got = run_any(path, "pytest-five-days", dhsvm_bin, end=END)
+    assert got["exit_code"] == 0 and not got["problems"]
+    return got
+
+
+def outlet_flow(got: dict) -> float:
+    return got["mean_flow_m3_per_step"]["Chiwawa"] / (3 * 3600)
+
+
+def test_water_stands_in_the_dead_ends(case, five_days, chiwawa_workdir, dhsvm_bin, tmp_path):
+    """The case starts with 57.9 mm of water on the ground, in the dead ends of four routing
+    neighbours (tests/test_chiwawa.py). With the eight of its INPUT most of that runs off in
+    five days; what stays is in dead ends of eight neighbours. With four it stays in place."""
+    after = water_on_the_ground(five_days, case)
+    assert 1000 * after.mean() == pytest.approx(4.9, abs=0.1)
+    assert (after > 0.1).sum() == 2 and cells_of_dead_ends(case)[after > 0.1].all()
+    assert after.max() > 180
+    assert outlet_flow(five_days) == pytest.approx(55.9, abs=0.1)
+
+    path = case.config.with_value("OPTIONS", "Routing Neighbors", "4").write(tmp_path / "INPUT")
+    four = DhsvmCase(path, chiwawa_workdir)
+    got = run_any(with_state(path, chiwawa_workdir, tmp_path / "v"), "pytest-four-neighbours",
+                  dhsvm_bin, end=END)
+    assert got["exit_code"] == 0 and got["warning_lines"] == five_days["warning_lines"]
+    after = water_on_the_ground(got, case)
+    assert 1000 * after.mean() == pytest.approx(57.8, abs=0.1)
+    assert ((after > 0.1) == cells_of_dead_ends(four)).all()
+    assert outlet_flow(got) == pytest.approx(1.33, abs=0.05)
+
+
+def test_a_pit_keeps_its_water(case, five_days, chiwawa_workdir, dhsvm_bin, tmp_path):
+    """A hole of 10 m where the water of the first days runs off."""
+    mutated, _ = mutate_case(case, "pit-in-dem", tmp_path / "mut", {"row": 314, "column": 188})
+    pit = DhsvmCase(mutated, chiwawa_workdir)
+    got = run_any(with_state(mutated, chiwawa_workdir, tmp_path / "v"), "pytest-pit", dhsvm_bin,
+                  end=END)
+    assert got["exit_code"] == 0 and not got["problems"]
+    assert got["warning_lines"] == five_days["warning_lines"]
+    assert abs(got["mass_error_mm"]) < 0.05
+    assert outlet_flow(got) == pytest.approx(0.64 * outlet_flow(five_days), rel=0.02)
+    after = water_on_the_ground(got, case)
+    row, col = case.mask.nonzero()
+    hole = (np.abs(row - 314) <= 1) & (np.abs(col - 188) <= 1)
+    assert after[hole].max() > 800 and cells_of_dead_ends(pit)[after > 0.1].all()
+
+
 def test_every_mutation_has_a_dhsvm_experiment():
     runs = {"reverse-network", "jump", "force-wire",
             "cut-main-stem",  # these four: test_dhsvm_runs_mutants_without_complaint
@@ -977,7 +1124,7 @@ def test_every_mutation_has_a_dhsvm_experiment():
             "porosity-at-field-capacity", "soil-table-units", "extra-soil-layer",
             "missing-soil-layer", "nan-soil-depth", "soil-depth-cm", "deep-cut",
             "cover-in-percent", "vpd-in-kpa", "lai-from-october", "cumulative-root-fractions",
-            "glacier-class", "canopy-height-cm"}
+            "glacier-class", "canopy-height-cm", "pit-in-dem"}
     assert runs | set(STOPS) == set(MUTATIONS)
 
 
