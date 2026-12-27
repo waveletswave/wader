@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 
 from wader.core import Outcome, Severity
 from wader.models import dhsvm
 from wader.models.dhsvm.case import DhsvmCase
+from wader.models.dhsvm.flow import dead_ends, flow_directions
 from wader.models.dhsvm.io import rewrite_network
+from wader.models.dhsvm.maps import state_files
 from wader.models.dhsvm.mutate import MUTATIONS, mutate_case
 
 pytestmark = pytest.mark.case_data
@@ -29,10 +32,12 @@ def test_original_network_passes_topology_rules(chiwawa_input, chiwawa_workdir):
     [outlet] = res["DHSVM-NET-006"].metrics["outlets"]
     assert outlet["segment"] == 494 and outlet["distance_cells"] == 0.0
     assert outlet["direct_inflows"] == 2 and outlet["share_of_channel_length"] == 1.0
-    # As distributed, the case fails two rules: its outlet is written as -1 (a warning)
-    # and its output directory does not exist (an error). Both are tested below.
+    # As distributed, the case fails three rules: its outlet is written as -1 (a warning),
+    # some of its water reaches no channel (a warning), and its output directory does not
+    # exist (an error). All are tested below.
     failing = {r.rule.id for r in report.results if r.outcome != Outcome.PASS}
-    assert failing == {"DHSVM-NET-013", "DHSVM-RUN-002"} and report.exit_code() == 1
+    assert failing == {"DHSVM-NET-013", "DHSVM-NET-014", "DHSVM-RUN-002"}
+    assert report.exit_code() == 1
 
 
 def test_original_case_passes_the_file_rules(chiwawa_input, chiwawa_workdir):
@@ -74,9 +79,9 @@ def test_original_outlet_written_as_minus_one_is_reported(chiwawa_input, chiwawa
     assert f.values == {"written": -1, "read_as": 1, "dropped": True}
 
 
-def test_outlet_written_as_zero_passes_net013(chiwawa_input, chiwawa_workdir, tmp_path):
-    """With the outlet written as 0 and an output directory that exists, the case passes
-    every rule."""
+def test_the_case_put_right_passes_every_rule(chiwawa_input, chiwawa_workdir, tmp_path):
+    """With the outlet written as 0, an output directory that exists, and six more stream map
+    records, one in each of the places where water ends that reaches no channel."""
     case = DhsvmCase(chiwawa_input, chiwawa_workdir)
     net = case.network
     fixed = tmp_path / "stream.network.dat"
@@ -88,7 +93,67 @@ def test_outlet_written_as_zero_passes_net013(chiwawa_input, chiwawa_workdir, tm
     cfg = cfg.with_value("OUTPUT", "Output Directory", f"{tmp_path}/output/")
     cfg.write(tmp_path / "INPUT.outlet0")
     report = dhsvm.check(tmp_path / "INPUT.outlet0", chiwawa_workdir)
+    failing = {r.rule.id: r for r in report.results if r.outcome != Outcome.PASS}
+    assert set(failing) == {"DHSVM-NET-014"}, report.to_text()
+
+    # each new record belongs to the segment of the nearest channel cell
+    sm = case.stream_map
+    lines = list(sm.lines)
+    for place in failing["DHSVM-NET-014"].metrics["places"]:
+        row, col = place["row"], place["column"]
+        k = int(((sm.row - row) ** 2 + (sm.col - col) ** 2).argmin())
+        cut = min(sm.cut_height[k], 0.95 * case.soil_depth[row, col])
+        lines.append(f"{col} {row} {sm.segment[k]} 90.0 {cut:.4f} {sm.cut_width[k]:.4f} 180")
+    more = tmp_path / "stream.map.dat"
+    more.write_text("\n".join(lines) + "\n")
+    cfg.with_value("ROUTING", "Stream Map File", str(more)).write(tmp_path / "INPUT.drained")
+    report = dhsvm.check(tmp_path / "INPUT.drained", chiwawa_workdir)
     assert {r.outcome for r in report.results} == {Outcome.PASS}, report.to_text()
+
+
+def test_some_water_of_the_original_case_reaches_no_channel(chiwawa_input, chiwawa_workdir,
+                                                            tmp_path):
+    """NET-014 finds a real problem in the reference case. It is small, so it is a warning."""
+    case = DhsvmCase(chiwawa_input, chiwawa_workdir)
+    res = dhsvm.check(chiwawa_input, chiwawa_workdir, rules=["NET-014"]).results[0]
+    assert res.outcome == Outcome.FAIL
+    assert {f.severity for f in res.findings} == {Severity.WARNING}
+    m = res.metrics
+    assert (m["routing_neighbours"], m["basin_cells"], m["channel_cells"]) == (8, 55046, 4073)
+    assert m["share_of_water"] * m["basin_cells"] == pytest.approx(147)
+    assert [(p["water_of_cells"], p["cells"]) for p in m["places"]] == [
+        (52, 2), (39, 2), (21, 2), (12, 2), (12, 3), (11, 2)]
+    # one hole in a hillside takes the water of 95 cells more
+    mutated, _ = mutate_case(case, "pit-in-dem", tmp_path / "mut")
+    m = dhsvm.check(mutated, chiwawa_workdir, rules=["NET-014"]).results[0].metrics
+    assert m["share_of_water"] * m["basin_cells"] == pytest.approx(242)
+    assert m["places"][0]["water_of_cells"] == 95 and m["n_places"] == 7
+
+
+def test_the_state_of_the_case_shows_the_dead_ends(chiwawa_input, chiwawa_workdir, tmp_path):
+    """The soil state that comes with the case has 57.9 mm of water on the ground. All but a
+    thousandth of it stands in the 34 cells in which NET-014 says that water ends with four
+    routing neighbours, DHSVM's default. The INPUT of the case asks for eight."""
+    case = DhsvmCase(chiwawa_input, chiwawa_workdir)
+    [soil] = [s for s in state_files(case) if s.path.name.startswith("Soil.State")]
+    shape = (soil.layers, case.grid.nrows, case.grid.ncols)
+    water = np.fromfile(soil.path, dtype="<f4").reshape(shape)[-1]  # the last data set
+    assert 1000 * water[case.mask].mean() == pytest.approx(57.87, abs=0.01)
+    standing = water[case.mask] > 0.1
+    assert standing.sum() == 34 and water[case.mask].max() == pytest.approx(433.1, abs=0.1)
+    assert water[case.mask][standing].sum() > 0.999 * water[case.mask].sum()
+
+    channel = np.zeros(case.mask.shape, dtype=bool)
+    channel[case.stream_map.row, case.stream_map.col] = True
+    for neighbours, cells, same in ((4, 34, True), (8, 13, False)):
+        ways = flow_directions(case.dem, case.mask_values, 0, 90.0, neighbours)
+        ends = np.zeros(len(ways.cells), dtype=bool)
+        ends[np.concatenate([e.cells for e in dead_ends(ways, channel[case.mask])])] = True
+        assert ends.sum() == cells and (ends == standing).all() == same
+    path = case.config.with_value("OPTIONS", "Routing Neighbors", "4").write(tmp_path / "INPUT")
+    m = dhsvm.check(path, chiwawa_workdir, rules=["NET-014"]).results[0].metrics
+    assert (m["routing_neighbours"], m["n_places"]) == (4, 8)
+    assert m["share_of_water"] == pytest.approx(0.0087, abs=1e-4)
 
 
 def test_original_case_passes_the_class_soil_depth_and_state_rules(chiwawa_input,

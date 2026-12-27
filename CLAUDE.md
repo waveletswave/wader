@@ -79,11 +79,12 @@ independent of every generator, so that its verdicts can be trusted.
   `WADER_REQUIRE_CASES=1` is set. CI sets it, so these tests can never be
   skipped silently there.
 - **Findings in the reference case are tested as findings.** Chiwawa as
-  distributed fails DHSVM-NET-013 (its outlet is written as -1) and
-  DHSVM-RUN-002 (its INPUT names an output directory the repository does not
-  contain). `tests/test_chiwawa.py` asserts both, and tests the clean case of
-  those two rules on a copy of the INPUT with that one thing put right. Never
-  create files inside the cached case to make a test pass.
+  distributed fails DHSVM-NET-013 (its outlet is written as -1), DHSVM-NET-014
+  (the water of 147 cells reaches no channel) and DHSVM-RUN-002 (its INPUT
+  names an output directory the repository does not contain).
+  `tests/test_chiwawa.py` asserts all three, and tests the clean case of those
+  rules on a copy of the INPUT with these things put right. Never create files
+  inside the cached case to make a test pass.
 - **State directories need short paths.** DHSVM builds state file names in a
   128-character buffer (InitModelState.c:57), which leaves 85 characters for
   the directory. `mutate_case` refuses a longer one, and tests that write a
@@ -112,7 +113,10 @@ src/wader/models/dhsvm/      config.py  INPUT parser (DHSVM semantics), dates
                              case.py    a setup as DHSVM sees it (paths, grid, maps, tables, period)
                              maps.py    which binary maps and state files DHSVM reads, and how many bytes
                              met.py     gridded-met file selection (InitGridMet port)
+                             flow.py    DHSVM's own flow directions (SlopeAspect.c), and
+                                        where the water ends that follows them
                              rules/     net.py (NET-*), channel.py (NET-008, NET-012),
+                                        drainage.py (NET-014),
                                         map.py (MAP-*), soil.py (SOIL-*),
                                         vegetation.py (VEG-*), sta.py (STA-*), run.py (RUN-*);
                                         table.py reads and judges the numbers of the soil
@@ -122,5 +126,6 @@ src/wader/models/dhsvm/      config.py  INPUT parser (DHSVM semantics), dates
 src/wader/cli.py             wader check | rules | mutate | mutations
 cases/chiwawa/               fetch.py (sparse checkout), run.py (DHSVM run)
 scripts/                     build_dhsvm.sh, demo_reverse_network.sh
-tests/                       unit tests and conformance tests (Chiwawa and mutations)
+tests/                       unit tests and conformance tests (Chiwawa and mutations);
+                             dhsvm_directions.c calls DHSVM's flow directions without the model
 ```

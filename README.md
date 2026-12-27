@@ -18,7 +18,7 @@ relies on, with a source location in
 that behaviour was verified in the source, verified by running DHSVM, reported
 by others, or not yet verified.
 
-Status: pre-alpha. Twenty-four rules so far, for the stream network files, the binary maps,
+Status: pre-alpha. Twenty-five rules so far, for the stream network files, the binary maps,
 the soil, the vegetation, the model state and the output directory; see below.
 
 ## Install
@@ -60,6 +60,7 @@ Exit codes: 0 no error findings, 1 error findings (`--strict`: warnings too),
 | DHSVM-NET-010 | Every class a segment uses is defined, with width, bank height and Manning's n above 0; bank height and Manning's n are plausible for the size of the streams that use the class, and the class file is not PNNL's template with its placeholders | L0/L1/L2 | `missing-class`, `placeholder-classes` |
 | DHSVM-NET-012 | In every cell the channel (cut width x length, added up over the records) is smaller than the cell. Otherwise the soil beside it gets an area of zero or less | L1 | `wide-channel` |
 | DHSVM-NET-013 | The outlet ID is written so DHSVM reads it as an outlet (DHSVM reads `-1` as segment `1`) | L1 | `negative-outlet` |
+| DHSVM-NET-014 | On DHSVM's own flow directions, which it takes from the DEM, the water of every basin cell reaches a cell with a channel. Where it does not, it stays on the ground for good. An error above 1% of the basin's water, a warning below | L1 | `pit-in-dem` |
 | DHSVM-RUN-002 | The output directory exists before the run (DHSVM does not create it and stops after reading all its input), and `Output Directory` ends with `/` (otherwise the output lands next to the directory) | L0/L1 | `missing-output-dir`, `output-no-slash` |
 | DHSVM-SOIL-001 | DHSVM accepts the soil table: every entry is there, with one number per layer, and porosity >= field capacity >= wilting point. The porosity is not equal to the field capacity, no value is impossible, and the values are plausible in the units DHSVM wants (m/s, m, kg/m3, Brooks-Corey lambda) | L0/L1/L2 | `field-capacity-above-porosity`, `porosity-at-field-capacity`, `soil-table-units` |
 | DHSVM-SOIL-002 | Every cell's soil class has as many layers as its vegetation class has root zones. DHSVM does not compare the two | L1 | `extra-soil-layer`, `missing-soil-layer` |
@@ -87,6 +88,8 @@ DHSVM `e6f333d` on the Chiwawa case with one thing changed
 | The main stem ends 0.9 km above the outlet, so the network has two outlets | exit 0, same warnings and mass balance error, same total outflow; the outlet hydrograph loses over 95% of its flow | NET-006 |
 | One stream map record has length 0 | exit 0; the outlet hydrograph is NaN | NET-007 |
 | The channel of the main stem is 1.5 times as large as its cells | exit 0, same warnings; DHSVM creates water: 32 mm of mass balance error in two days, and 67% more outlet flow | NET-012 |
+| One cell of the DEM lies 10 m too low, where the first floods pass | exit 0, same warnings, small mass balance error; the water stays in the hole and the cell beside it, up to 888 m deep after five days, and the outlet loses 36% of its flow | NET-014 |
+| `Routing Neighbors` is 4, the default, and not 8 | exit 0, same warnings. The water ends in other places: 57.8 mm stay on the ground that run off with 8, and the outlet has 1.3 instead of 55.9 m3/s in the first five days | NET-014 |
 | The DEM is written as 8-byte floats | no read error; stops at the first time step with an unrelated error 47 | MAP-001 |
 | The vegetation map holds 0 outside the basin | stops with "Cannot allocate enough memory in function: InitVegMap", or first uses up the memory of the machine; nothing points to the map | MAP-002 |
 | Class bank heights are PNNL's template placeholders (0.03-0.10 m) | exit 0; the hydrograph changes. Class widths, in contrast, are never used | NET-010 |
@@ -107,10 +110,18 @@ DHSVM `e6f333d` on the Chiwawa case with one thing changed
 | The trees are 20 m high, and the wind reference height is 10 m | exit 0 with a water balance of NaN, or a stop with an unrelated error 47 | VEG-006 |
 | `Output Directory` lacks its final `/` | exit 0; the output is written next to the directory, as `outputStreamflow.Only` and so on | RUN-002 |
 
-wader also reports two things in the Chiwawa test case as distributed. Its
-outlet is written as `-1`, which DHSVM reads as segment 1 (NET-013). And its
-INPUT names an output directory that the repository does not contain, so DHSVM
-reads all the input and then stops until someone creates it (RUN-002).
+wader also reports three things in the Chiwawa test case as distributed. Its
+outlet is written as `-1`, which DHSVM reads as segment 1 (NET-013). The water
+of 147 of its 55,046 basin cells reaches no channel (NET-014). And its INPUT
+names an output directory that the repository does not contain, so DHSVM reads
+all the input and then stops until someone creates it (RUN-002).
+
+The soil state that comes with the case shows what NET-014 is about. It holds
+57.9 mm of water on the ground, up to 433 m deep, and all but a thousandth of it
+stands in 34 cells. These are, cell for cell, the ones in which water ends with
+four routing neighbours, so the state was most likely made with four. The INPUT
+asks for eight. Most of this water then runs off in the first five days, and it
+is most of the outlet flow of the first month.
 
 ## Reference cases and data
 
