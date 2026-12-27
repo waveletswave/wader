@@ -28,6 +28,7 @@ import numpy as np
 
 from wader.models.dhsvm.case import DhsvmCase
 from wader.models.dhsvm.config import c_floats
+from wader.models.dhsvm.flow import EIGHT, MOST_STEPS, dead_ends, flow_directions
 from wader.models.dhsvm.io import replace_token, rewrite_network
 from wader.models.dhsvm.maps import (
     STATE_DIRECTORY,
@@ -661,6 +662,73 @@ def float64_dem(case: DhsvmCase, params: dict) -> Mutated:
     return Mutated(MUTATIONS["float64-dem"][0], {DEM: data},
                    [f"DEM ({path.name}): 4-byte -> 8-byte floats, {dem.nbytes} -> "
                     f"{len(data)} bytes"])
+
+
+@_operator(MutationInfo(
+    name="pit-in-dem",
+    title="Dig a hole into the DEM",
+    targets=("DHSVM-NET-014",),
+    description=(
+        "Lower one basin cell by 10 m (or `depth`), like a pit that was never filled. By default "
+        "it is, of the cells that have no channel and no neighbour with one, the one that the "
+        "water of the most cells passes; `row` and `column` name another."
+    ),
+    dhsvm="runs with exit status 0, the same warnings and a small mass balance error, while the "
+          "water that comes to the hole stays in it. Where the first floods of the Chiwawa run "
+          "pass, a hole takes 36% from the outlet flow of five days",
+))
+def pit_in_dem(case: DhsvmCase, params: dict) -> Mutated:
+    g, path = case.grid, case.path(*DEM)
+    depth = float(params.get("depth", 10))
+    if not depth > 0:
+        raise MutationError(f"depth = {depth:g} is not above 0")
+    channel = np.zeros((g.nrows, g.ncols), dtype=bool)
+    sm = case.stream_map
+    on_grid = (sm.row >= 0) & (sm.row < g.nrows) & (sm.col >= 0) & (sm.col < g.ncols)
+    channel[sm.row[on_grid], sm.col[on_grid]] = True
+    if "row" in params or "column" in params:
+        row, col = int(params.get("row", -1)), int(params.get("column", -1))
+        if not (0 <= row < g.nrows and 0 <= col < g.ncols and case.mask[row, col]):
+            raise MutationError(f"row {row}, column {col} is no cell of the basin")
+    else:
+        row, col = _hillslope_cell(case, channel)
+    dem = np.fromfile(path, dtype="<f4").reshape(g.nrows, g.ncols)
+    before = float(dem[row, col])
+    dem[row, col] -= np.float32(depth)
+    return Mutated(MUTATIONS["pit-in-dem"][0], {DEM: dem.tobytes()},
+                   [f"DEM ({path.name}): row {row}, column {col} lowered from {before:.6g} to "
+                    f"{float(dem[row, col]):.6g} m"])
+
+
+def _hillslope_cell(case: DhsvmCase, channel: np.ndarray) -> tuple[int, int]:
+    """Of the basin cells that have no channel, and no neighbour with one, the cell that the
+    water of the most cells passes on DHSVM's own flow directions."""
+    ways = flow_directions(case.dem, case.mask_values, case.outside_basin_value,
+                           case.grid.cellsize, case.routing_neighbours)
+    here = channel[case.mask]
+    stops = here.copy()
+    for end in dead_ends(ways, here):
+        stops[end.sources] = True
+    away = ~stops
+    around = ways.cells[:, None, :] + EIGHT
+    on_grid = ((around >= 0) & (around < channel.shape)).all(axis=2)
+    rows, cols = (np.where(on_grid, around[..., k], 0) for k in (0, 1))
+    away &= ~(on_grid & channel[rows, cols]).any(axis=1)
+    if not away.any():
+        raise MutationError("every basin cell has a channel or a neighbour with one")
+    count = len(ways.cells)
+    onto = np.where(ways.target < 0, count, ways.target)
+    passed = np.ones(count)
+    moving = np.where(stops, 0.0, 1.0)
+    for _ in range(MOST_STEPS):
+        if moving.sum() <= 1e-6 * count:
+            break
+        moving = np.bincount(onto.ravel(), weights=(ways.share * moving[:, None]).ravel(),
+                             minlength=count + 1)[:count]
+        passed += moving
+        moving[stops] = 0.0
+    row, col = ways.cells[int(np.where(away, passed, 0).argmax())]
+    return int(row), int(col)
 
 
 @_operator(MutationInfo(
