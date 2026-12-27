@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+from pathlib import Path
+
 import numpy as np
 import pytest
 
 from wader.core import Outcome, Severity
 from wader.models import dhsvm
 from wader.models.dhsvm.case import DhsvmCase
+from wader.models.dhsvm.config import scan_date
 from wader.models.dhsvm.flow import dead_ends, flow_directions
+from wader.models.dhsvm.forcing import parse_records
 from wader.models.dhsvm.io import rewrite_network
 from wader.models.dhsvm.maps import state_files
 from wader.models.dhsvm.mutate import MUTATIONS, mutate_case
@@ -32,11 +37,11 @@ def test_original_network_passes_topology_rules(chiwawa_input, chiwawa_workdir):
     [outlet] = res["DHSVM-NET-006"].metrics["outlets"]
     assert outlet["segment"] == 494 and outlet["distance_cells"] == 0.0
     assert outlet["direct_inflows"] == 2 and outlet["share_of_channel_length"] == 1.0
-    # As distributed, the case fails three rules: its outlet is written as -1 (a warning),
-    # some of its water reaches no channel (a warning), and its output directory does not
-    # exist (an error). All are tested below.
+    # As distributed, the case fails four rules: its outlet is written as -1 (a warning),
+    # some of its water reaches no channel (a warning), its forcing comes three hours late (an
+    # error), and its output directory does not exist (an error). All are tested below.
     failing = {r.rule.id for r in report.results if r.outcome != Outcome.PASS}
-    assert failing == {"DHSVM-NET-013", "DHSVM-NET-014", "DHSVM-RUN-002"}
+    assert failing == {"DHSVM-CFG-001", "DHSVM-NET-013", "DHSVM-NET-014", "DHSVM-RUN-002"}
     assert report.exit_code() == 1
 
 
@@ -79,9 +84,21 @@ def test_original_outlet_written_as_minus_one_is_reported(chiwawa_input, chiwawa
     assert f.values == {"written": -1, "read_as": 1, "dropped": True}
 
 
+def earlier_forcing(case: DhsvmCase, folder: Path, hours: int = 3) -> str:
+    """Copies of the forcing files with earlier stamps: the folder, as Met File Path."""
+    folder.mkdir()
+    for s in case.forcing.used:
+        records = [line.split(maxsplit=1) for line in s.path.read_text().splitlines()]
+        (folder / s.path.name).write_text("".join(
+            f"{scan_date(date) - timedelta(hours=hours):%m/%d/%Y-%H} {numbers}\n"
+            for date, numbers in records))
+    return f"{folder}/"
+
+
 def test_the_case_put_right_passes_every_rule(chiwawa_input, chiwawa_workdir, tmp_path):
-    """With the outlet written as 0, an output directory that exists, and six more stream map
-    records, one in each of the places where water ends that reaches no channel."""
+    """With the outlet written as 0, an output directory that exists, the forcing three hours
+    earlier, and six more stream map records, one in each of the places where water ends that
+    reaches no channel."""
     case = DhsvmCase(chiwawa_input, chiwawa_workdir)
     net = case.network
     fixed = tmp_path / "stream.network.dat"
@@ -91,6 +108,7 @@ def test_the_case_put_right_passes_every_rule(chiwawa_input, chiwawa_workdir, tm
     (tmp_path / "output").mkdir()
     cfg = case.config.with_value("ROUTING", "Stream Network File", str(fixed))
     cfg = cfg.with_value("OUTPUT", "Output Directory", f"{tmp_path}/output/")
+    cfg = cfg.with_value("METEOROLOGY", "Met File Path", earlier_forcing(case, tmp_path / "met"))
     cfg.write(tmp_path / "INPUT.outlet0")
     report = dhsvm.check(tmp_path / "INPUT.outlet0", chiwawa_workdir)
     failing = {r.rule.id: r for r in report.results if r.outcome != Outcome.PASS}
@@ -109,6 +127,41 @@ def test_the_case_put_right_passes_every_rule(chiwawa_input, chiwawa_workdir, tm
     cfg.with_value("ROUTING", "Stream Map File", str(more)).write(tmp_path / "INPUT.drained")
     report = dhsvm.check(tmp_path / "INPUT.drained", chiwawa_workdir)
     assert {r.outcome for r in report.results} == {Outcome.PASS}, report.to_text()
+
+
+def test_the_forcing_of_the_case_is_three_hours_late(chiwawa_input, chiwawa_workdir, tmp_path):
+    """CFG-001 finds a real problem in the reference case: the stamps of its forcing mark the end
+    of three hours, and DHSVM takes them for the start."""
+    case = DhsvmCase(chiwawa_input, chiwawa_workdir)
+    res = dhsvm.check(chiwawa_input, chiwawa_workdir, rules=["CFG-001"]).results[0]
+    [f] = res.findings
+    assert (f.severity, f.level) == (Severity.ERROR, "L1")
+    assert "comes 3 hours 17 minutes later than the sun over the basin" in f.message
+    assert "They agree to 17 minutes if the stamps mark the end of 3 hours" in f.message
+    assert res.metrics["late_hours"] == pytest.approx(3.29, abs=0.01)
+    assert res.metrics["dark_share"] == pytest.approx(0.053, abs=0.001)
+
+    # What the light itself says, without the rule: as DHSVM reads the stamps, half of the
+    # shortwave comes in steps in which it is more than the sun gives above the atmosphere.
+    station = case.forcing.used[0]
+    times, numbers, _, _ = parse_records(station.path.read_bytes(), 6)
+    light = numbers[: case.forcing.steps.count, 3].astype(float)
+    assert light[light > case.forcing.sun.top].sum() / light.sum() == pytest.approx(0.5, abs=0.1)
+    # And the files come from daily numbers. Wind and rain are the same in eight records in a row,
+    # from the stamp 03 to the stamp 00 of the next day: a day from 0 to 24 h by the end of steps.
+    for column in (1, 5):
+        same = {}
+        for first in range(8):
+            days = numbers[first:, column][: (len(numbers) - first) // 8 * 8].reshape(-1, 8)
+            days = days[days.max(axis=1) > 0]
+            same[first * 3] = (np.ptp(days, axis=1) < 1e-6).mean()
+        assert same.pop(3) == 1 and max(same.values()) < 0.02
+
+    path = case.config.with_value("METEOROLOGY", "Met File Path",
+                                  earlier_forcing(case, tmp_path / "met")).write(tmp_path / "IN")
+    res = dhsvm.check(path, chiwawa_workdir, rules=["CFG-001"]).results[0]
+    assert res.outcome == Outcome.PASS and res.metrics["dark_share"] < 0.001
+    assert res.metrics["late_hours"] == pytest.approx(0.29, abs=0.01)
 
 
 def test_some_water_of_the_original_case_reaches_no_channel(chiwawa_input, chiwawa_workdir,
@@ -209,6 +262,19 @@ def test_original_case_passes_the_vegetation_rules(chiwawa_input, chiwawa_workdi
     assert res["DHSVM-VEG-006"].metrics == {"reference_height_m": 75, "canopy_heights_m": [2.5]}
 
 
+def test_original_case_passes_the_weather_rules(chiwawa_input, chiwawa_workdir):
+    res = by_id(dhsvm.check(chiwawa_input, chiwawa_workdir))
+    for rid in ("DHSVM-CFG-002", *(f"DHSVM-MET-00{k}" for k in range(1, 5))):
+        assert res[rid].outcome == Outcome.PASS and not res[rid].findings, res[rid].summary
+    assert res["DHSVM-CFG-002"].metrics == {"steps": 2921, "step_hours": 3.0}
+    assert res["DHSVM-MET-001"].summary == "DHSVM uses 13 points of a grid"
+    means = res["DHSVM-MET-002"].metrics["means"]
+    assert means["air temperature"] == pytest.approx([-1.55, 5.34], abs=0.01)
+    assert means["shortwave"] == pytest.approx([197.0, 219.2], abs=0.1)
+    assert res["DHSVM-MET-003"].metrics["temperature_lapse_rate"] == -0.0065
+    assert res["DHSVM-MET-004"].metrics["files"] == 13
+
+
 def test_pnnl_routing_file_for_impervious_area(chiwawa, chiwawa_input, chiwawa_workdir,
                                                tmp_path):
     """The case has a routing file that its INPUT does not name, as it has no impervious
@@ -249,6 +315,12 @@ def test_run_002_passes_once_the_output_directory_exists(chiwawa_input, chiwawa_
 @pytest.mark.parametrize("name", [n for n in sorted(MUTATIONS) if n != "negative-outlet"])
 def test_mutations_are_caught(chiwawa_input, chiwawa_workdir, short_tmp, name):
     case = DhsvmCase(chiwawa_input, chiwawa_workdir)
+    if name == "meridian-of-utc":  # with the forcing put right, which the rule reports as well
+        cfg = case.config.with_value("METEOROLOGY", "Met File Path",
+                                     earlier_forcing(case, short_tmp / "met"))
+        case = DhsvmCase(cfg.write(short_tmp / "INPUT"), chiwawa_workdir)
+        clock = by_id(dhsvm.check(case.input_path, chiwawa_workdir))["DHSVM-CFG-001"]
+        assert clock.outcome == Outcome.PASS
     if name == "lai-from-october":  # Chiwawa's leaf area has no season to move
         cfg = case.config.with_value("VEGETATION", "Overstory Monthly LAI 1",
                                      "1 1 1 2 4 5 5 5 4 2 1 1")

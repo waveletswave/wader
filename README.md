@@ -18,8 +18,9 @@ relies on, with a source location in
 that behaviour was verified in the source, verified by running DHSVM, reported
 by others, or not yet verified.
 
-Status: pre-alpha. Twenty-five rules so far, for the stream network files, the binary maps,
-the soil, the vegetation, the model state and the output directory; see below.
+Status: pre-alpha. Thirty-one rules so far, for the stream network files, the binary maps,
+the soil, the vegetation, the weather, the clock and the period, the model state and the output
+directory; see below.
 
 ## Install
 
@@ -47,9 +48,15 @@ Exit codes: 0 no error findings, 1 error findings (`--strict`: warnings too),
 
 | ID | What it checks | Level | Caught mutations |
 |---|---|---|---|
+| DHSVM-CFG-001 | The clock of the forcing and `Time Zone Meridian` agree with the sun: the shortwave lies around noon at the centre of the basin, in every month. DHSVM takes a stamp for the start of its time step and sets the shortwave to 0 where its own sun is down | L0/L1 | `meridian-of-utc` |
+| DHSVM-CFG-002 | The time step divides the day, `Model Start` is the start of a step, and `Model End` does not lie before it: then DHSVM computes no step and ends as after a run | L0/L1 | `end-before-start` |
 | DHSVM-MAP-001 | Every binary map DHSVM reads exists and holds exactly rows x columns x data sets values of its number type. A short file stops DHSVM; a long one is read without a message, as different numbers | L0/L1 | `truncate-map`, `float64-dem` |
 | DHSVM-MAP-002 | Every cell of the grid has a class of the vegetation table and one of the soil table. In the basin any other number stops DHSVM. It also looks up the cells outside the basin: a map that holds 0 there makes it read memory outside the table | L0/L1 | `nodata-veg`, `nodata-soil`, `unknown-veg-class`, `unknown-soil-class` |
 | DHSVM-MAP-003 | In every basin cell the soil is deeper than the total root depth of the cell's vegetation class; otherwise DHSVM stops before it reads the network | L0 | `shallow-soil` |
+| DHSVM-MET-001 | DHSVM finds its weather stations, or the files of its gridded forcing, and uses all of them. It leaves out stations beside the grid without a warning, and runs without any weather if none is left | L0/L1/L2 | `stations-beside-the-grid`, `stray-forcing-file` |
+| DHSVM-MET-002 | The numbers of the forcing are in DHSVM's units (degC, m/s, %, W/m2, metres per time step), and none is a mark for missing data. DHSVM tests almost none of them | L0/L1/L2 | `rain-in-mm`, `temperature-in-kelvin` |
+| DHSVM-MET-003 | Elevation turns the forcing into plausible weather in every basin cell: the station elevations, both lapse rates, the precipitation multiplier, and the temperatures that divide snow from rain | L0/L1/L2 | `lapse-rate-sign` |
+| DHSVM-MET-004 | Every time step finds its record in every station file, otherwise DHSVM stops; and no record is passed over, which it does without a message | L0/L1 | `gap-in-forcing`, `finer-forcing` |
 | DHSVM-NET-001 | DHSVM accepts every stream network record: readable fields; ID and order of at least 1; slope and length above 0; IDs unique and at most 65535 | L0/L1 | `zero-slope` |
 | DHSVM-NET-003 | Every positive outlet ID names a segment; the links form no cycle; some segment leaves the network | L0/L1 | `dangling-outlet`, `cycle` |
 | DHSVM-NET-004 | No link runs uphill: a segment's outlet segment is not higher (lowest DEM cell, tolerance 1 m) | L1 | `reverse-network` |
@@ -80,7 +87,7 @@ plausibility. A rule that spans levels marks each finding with its own level
 
 What wader adds lies mostly in L1. Each line below was reproduced by running
 DHSVM `e6f333d` on the Chiwawa case with one thing changed
-(`tests/test_dhsvm_runs.py`):
+(`tests/test_dhsvm_runs.py` and `tests/test_dhsvm_forcing.py`):
 
 | Input | DHSVM | wader |
 |---|---|---|
@@ -108,13 +115,37 @@ DHSVM `e6f333d` on the Chiwawa case with one thing changed
 | The vegetation class is called "Glacier" | exit 0, same warnings; DHSVM puts 5 m of snow water into 98% of the basin, 4,899 mm of mass balance error. In a run over one year, made by hand, the outlet has 4.2 times the flow | VEG-004 |
 | The routing file of impervious area sends the runoff to a cell outside the basin | exit 0; the water is lost, 11 mm of mass balance error in two days for 5% impervious area | VEG-005 |
 | The trees are 20 m high, and the wind reference height is 10 m | exit 0 with a water balance of NaN, or a stop with an unrelated error 47 | VEG-006 |
+| The north and east coordinates of the weather stations are swapped | exit 0, same warnings; every station lies beside the grid and is left out, so there is no rain, no radiation and 0 degC in every step | MET-001 |
+| An editor left a copy of one forcing file, with `~` at the end of its name, in the folder of the gridded forcing | exit 0, same warnings; that station counts twice | MET-001 |
+| The precipitation is in millimetres | exit 0, same warnings; 1,000 times the rain | MET-002 |
+| The relative humidity is a share from 0 to 1 | exit 0, same warnings. In a run over one year, made by hand, the outlet has 5% less flow, and 13% less from November to March | MET-002 |
+| `Precipitation Multiplier Map` is 1, for no change | exit 0, same warnings; DHSVM multiplies by 1 plus this number for each metre above the lowest cell, so 1.4 mm of rain become over a metre | MET-003 |
+| The elevations of the weather stations are 0 | exit 0, same warnings. In a run over one year, made by hand, the outlet has 22% less flow, and 31% less from November to March | MET-003 |
+| The forcing has a record for each hour, and the time step is three hours | exit 0, same warnings; DHSVM uses every third record, so a third of the rain is left. In a run over one year, made by hand, the outlet loses 72% of its flow | MET-004 |
+| `Time Zone Meridian` is 0, and the stamps of the forcing are in local time | exit 0, same warnings; DHSVM sets 19% of the shortwave to 0, because its sun is down then. In a run over one year, made by hand, the outlet has 4% less flow, and 7% less from November to March | CFG-001 |
+| The time step is a day, and it ends a few minutes after midnight by DHSVM's sun | exit 0; DHSVM takes the end for one before sunrise and sets all shortwave to 0 | CFG-001 |
+| `Model End` is a day before `Model Start` | exit 0, "END OF MODEL RUN", a mass balance error of 0 mm; DHSVM has not computed one time step | CFG-002 |
 | `Output Directory` lacks its final `/` | exit 0; the output is written next to the directory, as `outputStreamflow.Only` and so on | RUN-002 |
 
-wader also reports three things in the Chiwawa test case as distributed. Its
+wader also reports four things in the Chiwawa test case as distributed. Its
 outlet is written as `-1`, which DHSVM reads as segment 1 (NET-013). The water
-of 147 of its 55,046 basin cells reaches no channel (NET-014). And its INPUT
-names an output directory that the repository does not contain, so DHSVM reads
-all the input and then stops until someone creates it (RUN-002).
+of 147 of its 55,046 basin cells reaches no channel (NET-014). Its forcing comes
+three hours late (CFG-001). And its INPUT names an output directory that the
+repository does not contain, so DHSVM reads all the input and then stops until
+someone creates it (RUN-002).
+
+The stamps of that forcing mark the end of three hours: wind and rain are the
+same in eight records in a row, always from the stamp 03 to the stamp 00 of the
+next day. DHSVM takes a stamp for the start. The light then lies around 15.3 h
+by the sun, half of the shortwave is above what the sun gives at the top of the
+atmosphere, and DHSVM sets 5.3% of it to 0. With stamps three hours earlier the
+outlet has 5.2% more flow over a year, and 3.5% less from November to March.
+
+PNNL's Lawler test case, which is not part of wader's tests, has two clocks in
+its forcing. Until 02/16/2008 its numbers come in pairs, as from hourly data,
+and the light comes 91 minutes later than the sun; after that it comes 13
+minutes later. CFG-001 compares the months and reports it. With the first part
+an hour and a half earlier the forest opening has up to 26 mm less snow water.
 
 The soil state that comes with the case shows what NET-014 is about. It holds
 57.9 mm of water on the ground, up to 433 m deep, and all but a thousandth of it
