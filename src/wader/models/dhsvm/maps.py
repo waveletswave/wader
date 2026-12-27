@@ -71,15 +71,15 @@ _SNOW_PARAMETERS = (
 
 def _months(case: DhsvmCase) -> list[int]:
     """Calendar months DHSVM enters between Model Start and Model End (both
-    included): ``InitNewMonth`` runs at start-up and at the first step of each
-    month (MainDHSVM.c:233, 279-281)."""
+    included): ``InitNewMonth`` runs at start-up, whether or not a step follows,
+    and at the first step of each month (MainDHSVM.c:233, 279-281)."""
     start, end = case.period
-    if end < start:
-        raise InputProblem("[TIME] Model End is before Model Start")
-    months, year, month = [], start.year, start.month
-    while (year, month) <= (end.year, end.month) and len(months) < 12:
-        months.append(month)
+    months, year, month = [start.month], start.year, start.month
+    while len(months) < 12:
         year, month = (year, month + 1) if month < 12 else (year + 1, 1)
+        if (year, month) > (end.year, end.month):
+            break
+        months.append(month)
     return months
 
 
