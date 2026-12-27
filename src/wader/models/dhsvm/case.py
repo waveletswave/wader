@@ -169,6 +169,14 @@ class DhsvmCase:
             return self.config.get_int("SOILS", "Number of Soil Types")
 
     @cached_property
+    def soil_layers(self) -> list[int]:
+        """``Number of Soil Layers`` of each class of the [SOILS] table
+        (InitTables.c:160-162)."""
+        with self._guard("[SOILS]"):
+            return [self.config.get_int("SOILS", f"Number of Soil Layers {i}")
+                    for i in range(1, self.n_soil_types + 1)]
+
+    @cached_property
     def n_veg_types(self) -> int:
         """Number of classes in the [VEGETATION] table (InitTables.c:312-316)."""
         with self._guard("[VEGETATION]"):

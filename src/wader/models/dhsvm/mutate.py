@@ -27,6 +27,7 @@ from pathlib import Path
 import numpy as np
 
 from wader.models.dhsvm.case import DhsvmCase
+from wader.models.dhsvm.config import c_floats
 from wader.models.dhsvm.io import replace_token, rewrite_network
 from wader.models.dhsvm.maps import (
     STATE_DIRECTORY,
@@ -588,6 +589,37 @@ def wide_channel(case: DhsvmCase, params: dict) -> Mutated:
                     f"cut width set so that the channel covers {share:g} times the cell"])
 
 
+@_operator(MutationInfo(
+    name="deep-cut",
+    title="Cut the main stem deeper than the soil",
+    targets=("DHSVM-NET-008",),
+    description=(
+        "Set the cut height of every stream-map record of the main stem to `factor` (default "
+        "2) times the soil depth of its cell, as cut heights made for another soil depth map "
+        "or in another unit can be."
+    ),
+    dhsvm="runs to the end with exit status 0 as if 0.95 x soil depth were written there; it "
+          "prints 'warning overriding cut depths with 0.95 soil depth' once per record",
+))
+def deep_cut(case: DhsvmCase, params: dict) -> Mutated:
+    factor = float(params.get("factor", 2))
+    _, children, main = _tree(case)
+    sm, g = case.stream_map, case.grid
+    records = np.flatnonzero(
+        np.isin(sm.segment, _main_stem(case, children, main))
+        & (sm.row >= 0) & (sm.row < g.nrows) & (sm.col >= 0) & (sm.col < g.ncols))
+    if not len(records):
+        raise MutationError("the main stem has no stream-map records inside the grid")
+    lines = list(sm.lines)
+    for k in records:
+        lineno = int(sm.lineno[k])
+        depth = float(case.soil_depth[sm.row[k], sm.col[k]])
+        lines[lineno - 1] = replace_token(lines[lineno - 1], 4, f"{factor * depth:.9g}")
+    return Mutated(MUTATIONS["deep-cut"][0], {STREAM_MAP: _text(lines)},
+                   [f"{len(records)} records of the main stem: cut height set to {factor:g} x "
+                    "the soil depth of the cell"])
+
+
 # ------------------------------------------------------------ binary maps
 @_operator(MutationInfo(
     name="truncate-map",
@@ -667,6 +699,136 @@ def shallow_soil(case: DhsvmCase, params: dict) -> Mutated:
                     f"({float(totals[veg[row, col]]):.6g} m there)"])
 
 
+def _basin_cells(case: DhsvmCase, n: int) -> np.ndarray:
+    """(row, column) of ``n`` cells in the middle of the basin."""
+    cells = np.argwhere(case.mask)
+    if n < 1 or len(cells) < n:
+        raise MutationError(f"the basin has {len(cells)} cells; cannot change {n}")
+    first = (len(cells) - n) // 2
+    return cells[first:first + n]
+
+
+@_operator(MutationInfo(
+    name="nan-soil-depth",
+    title="Leave a few basin cells without a soil depth",
+    targets=("DHSVM-SOIL-003",),
+    description=(
+        "Set the soil depth of a few basin cells (9, or `cells`) to NaN, as in a map from a "
+        "source that has no value there."
+    ),
+    dhsvm="runs to the end with exit status 0 and the same warnings; the mass balance error is "
+          "NaN; a build with assertions stops at the first time step",
+))
+def nan_soil_depth(case: DhsvmCase, params: dict) -> Mutated:
+    cells = _basin_cells(case, int(params.get("cells", 9)))
+    depth = case.soil_depth.astype("<f4")
+    depth[cells[:, 0], cells[:, 1]] = np.nan
+    row, col = (int(v) for v in cells[0])
+    return Mutated(MUTATIONS["nan-soil-depth"][0], {SOIL_DEPTH: depth.tobytes()},
+                   [f"soil depth ({case.path(*SOIL_DEPTH).name}): {len(cells)} basin cells from "
+                    f"row {row}, column {col} set to NaN"])
+
+
+@_operator(MutationInfo(
+    name="soil-depth-cm",
+    title="Write the soil depth in centimetres",
+    targets=("DHSVM-SOIL-003",),
+    description=(
+        "Multiply the soil depth map by 100. Soil surveys give depths in centimetres; DHSVM "
+        "wants metres."
+    ),
+    dhsvm="runs to the end with exit status 0 and the same warnings, with a soil that is 100 "
+          "times as deep; in the first year on Chiwawa the outlet has 92% less flow",
+))
+def soil_depth_cm(case: DhsvmCase, params: dict) -> Mutated:
+    depth = case.soil_depth.astype("<f4") * np.float32(100)
+    return Mutated(MUTATIONS["soil-depth-cm"][0], {SOIL_DEPTH: depth.tobytes()},
+                   [f"soil depth ({case.path(*SOIL_DEPTH).name}): every value times 100"])
+
+
+# ------------------------------------------------------------- soil table
+_PER_LAYER = ("Porosity", "Pore Size Distribution", "Bubbling Pressure", "Field Capacity",
+              "Wilting Point", "Bulk Density", "Vertical Conductivity", "Thermal Conductivity",
+              "Thermal Capacity")  # InitTables.c:199-227
+
+
+def _soil_numbers(case: DhsvmCase, key: str, cls: int) -> list[float]:
+    """The numbers of one [SOILS] entry with a number per layer."""
+    text = case.config.get("SOILS", f"{key} {cls}", "") or ""
+    numbers = c_floats(text, case.soil_layers[cls - 1])
+    if not numbers:
+        raise MutationError(f"[SOILS] {key} {cls} = {text!r} does not hold one number per layer")
+    return numbers
+
+
+def _soil_values(name: str, values: dict[str, list[float]], changes: list[str],
+                 case: DhsvmCase) -> Mutated:
+    """A mutant with new numbers for some [SOILS] entries."""
+    return Mutated(MUTATIONS[name][0], {}, changes,
+                   values={("SOILS", key): " ".join(f"{v:.9g}" for v in numbers)
+                           for key, numbers in values.items()})
+
+
+@_operator(MutationInfo(
+    name="field-capacity-above-porosity",
+    title="Give one soil layer a field capacity above its porosity",
+    targets=("DHSVM-SOIL-001",),
+    description=(
+        "Set the field capacity of the lowest layer of soil class 1 to its porosity plus "
+        "0.01, as can happen when the two come from different sources."
+    ),
+    dhsvm="stops when it reads the table: 'Soil Porosity, Field Capacity, Wilting Point "
+          "mismatch', exit 11",
+))
+def field_capacity_above_porosity(case: DhsvmCase, params: dict) -> Mutated:
+    porosity = _soil_numbers(case, "Porosity", 1)
+    capacity = _soil_numbers(case, "Field Capacity", 1)
+    old, capacity[-1] = capacity[-1], porosity[-1] + 0.01
+    return _soil_values("field-capacity-above-porosity", {"Field Capacity 1": capacity},
+                        [f"soil class 1, layer {len(capacity)}: field capacity {old:g} -> "
+                         f"{capacity[-1]:g}, above the porosity of {porosity[-1]:g}"], case)
+
+
+@_operator(MutationInfo(
+    name="porosity-at-field-capacity",
+    title="Give every soil class a field capacity equal to its porosity",
+    targets=("DHSVM-SOIL-001",),
+    description="Set the field capacity of every layer of every soil class to its porosity.",
+    dhsvm="runs to the end with exit status 0 and the same warnings, but the water table depth "
+          "is NaN and lateral flow stops: over a year on Chiwawa the outlet loses 18% of its "
+          "flow, and 99% from November to March; a build with assertions stops",
+))
+def porosity_at_field_capacity(case: DhsvmCase, params: dict) -> Mutated:
+    classes = range(1, case.n_soil_types + 1)
+    return _soil_values(
+        "porosity-at-field-capacity",
+        {f"Field Capacity {i}": _soil_numbers(case, "Porosity", i) for i in classes},
+        [f"soil class {i}: field capacity set to the porosity of each layer" for i in classes],
+        case)
+
+
+@_operator(MutationInfo(
+    name="soil-table-units",
+    title="Write the soil table in the units of the texture tables",
+    targets=("DHSVM-SOIL-001",),
+    description=(
+        "Write the bubbling pressure of every soil class in centimetres and its vertical "
+        "conductivity in cm/h, the units of Rawls et al. (1982). DHSVM wants m and m/s."
+    ),
+    dhsvm="runs to the end with exit status 0 and the same warnings; water percolates as if the "
+          "soil were gravel, and over a year on Chiwawa the outlet has 8% more flow from "
+          "November to March",
+))
+def soil_table_units(case: DhsvmCase, params: dict) -> Mutated:
+    values, changes = {}, []
+    for i in range(1, case.n_soil_types + 1):
+        for key, factor, unit in (("Bubbling Pressure", 100, "cm"),
+                                  ("Vertical Conductivity", 360000, "cm/h")):
+            values[f"{key} {i}"] = [v * factor for v in _soil_numbers(case, key, i)]
+            changes.append(f"soil class {i}: {key.lower()} in {unit}")
+    return _soil_values("soil-table-units", values, changes, case)
+
+
 def _nodata_outside(case: DhsvmCase, name: str, kind: str, entry: tuple[str, str],
                     classes: np.ndarray) -> Mutated:
     """Class 0 in every cell outside the basin."""
@@ -690,14 +852,10 @@ def _unknown_class(case: DhsvmCase, params: dict, name: str, kind: str,
     value = int(params.get("value", n_types + 1))
     if not 0 <= value <= 255 or 1 <= value <= n_types:
         raise MutationError(f"{value} is not a value of the map outside 1 to {n_types}")
-    cells = np.argwhere(case.mask)
-    if n < 1 or len(cells) < n:
-        raise MutationError(f"the basin has {len(cells)} cells; cannot change {n}")
-    first = (len(cells) - n) // 2
+    cells = _basin_cells(case, n)
     new = classes.copy()
-    for row, col in cells[first:first + n]:
-        new[row, col] = value
-    row, col = (int(v) for v in cells[first])
+    new[cells[:, 0], cells[:, 1]] = value
+    row, col = (int(v) for v in cells[0])
     return Mutated(MUTATIONS[name][0], {entry: new.tobytes()},
                    [f"{kind} type ({case.path(*entry).name}): {n} basin cells from row {row}, "
                     f"column {col} set to class {value}; the table has {n_types}"])
@@ -831,6 +989,13 @@ def truncate_state(case: DhsvmCase, params: dict) -> Mutated:
           "surface water and the first flows are more than 100 times larger",
 ))
 def state_extra_layer(case: DhsvmCase, params: dict) -> Mutated:
+    return _state_mutant(case, "state-extra-layer", "soil state", *_soil_state(case, +1))
+
+
+def _soil_state(case: DhsvmCase, step: int) -> tuple[bytes, str]:
+    """The soil state as a setup with one more (``step`` = 1) or one less (-1) soil layer
+    would have it, and what changed. The layer above the lowest moisture data set, which
+    belongs to the soil below the root zones, comes or goes."""
     spec = _state_spec(case, "soil state")
     g = case.grid
     n_soil = (spec.layers - 4) // 2
@@ -841,10 +1006,63 @@ def state_extra_layer(case: DhsvmCase, params: dict) -> Mutated:
     sets = data.reshape(spec.layers, g.nrows, g.ncols)
     moist, surface = sets[: n_soil + 1], sets[n_soil + 1: n_soil + 2]
     temps, rest = sets[n_soil + 2: 2 * n_soil + 2], sets[2 * n_soil + 2:]
-    longer = np.concatenate([moist, moist[-1:], surface, temps, temps[-1:], rest])
-    return _state_mutant(case, "state-extra-layer", "soil state", longer.tobytes(),
-                         f"soil state ({spec.path.name}): {spec.layers} -> {len(longer)} data "
-                         f"sets, as for {n_soil + 1} soil layers")
+    if step > 0:
+        parts = [moist, moist[-1:], surface, temps, temps[-1:], rest]
+    else:
+        parts = [moist[:-2], moist[-1:], surface, temps[:-1], rest]
+    new = np.concatenate(parts)
+    return new.tobytes(), (f"soil state ({spec.path.name}): {spec.layers} -> {len(new)} data "
+                           f"sets, as for {n_soil + step} soil layers")
+
+
+def _soil_layer_mutant(case: DhsvmCase, name: str, step: int) -> Mutated:
+    """Every soil class with one layer more or less, and a soil state that fits."""
+    if min(case.soil_layers, default=0) + step < 1:
+        raise MutationError("a soil class has too few layers to take one away")
+    values, changes = {}, []
+    for i, n in enumerate(case.soil_layers, start=1):
+        values["SOILS", f"Number of Soil Layers {i}"] = str(n + step)
+        for key in _PER_LAYER:
+            numbers = _soil_numbers(case, key, i)
+            numbers = [*numbers, numbers[-1]] if step > 0 else numbers[:-1]
+            values["SOILS", f"{key} {i}"] = " ".join(f"{v:.9g}" for v in numbers)
+        changes.append(f"soil class {i}: {n} -> {n + step} layers; the root zones stay")
+    data, change = _soil_state(case, step)
+    mutant = _state_mutant(case, name, "soil state", data, change)
+    mutant.changes[:0] = changes
+    mutant.values.update(values)
+    return mutant
+
+
+@_operator(MutationInfo(
+    name="extra-soil-layer",
+    title="Give every soil class one layer more than there are root zones",
+    targets=("DHSVM-SOIL-002",),
+    description=(
+        "Add a layer to every soil class (a copy of the lowest) and to the soil state, and "
+        "leave the root zones of the vegetation classes as they are."
+    ),
+    dhsvm="runs to the end with exit status 0; on Chiwawa the mass balance error is NaN; a "
+          "build with assertions stops at the first time step",
+))
+def extra_soil_layer(case: DhsvmCase, params: dict) -> Mutated:
+    return _soil_layer_mutant(case, "extra-soil-layer", +1)
+
+
+@_operator(MutationInfo(
+    name="missing-soil-layer",
+    title="Give every soil class one layer less than there are root zones",
+    targets=("DHSVM-SOIL-002",),
+    description=(
+        "Take the lowest layer from every soil class and from the soil state, and leave the "
+        "root zones of the vegetation classes as they are."
+    ),
+    dhsvm="runs to the end with exit status 0 and the same warnings, with another water "
+          "balance: over a year on Chiwawa the outlet loses 13% of its flow, and 97% from "
+          "November to March",
+))
+def missing_soil_layer(case: DhsvmCase, params: dict) -> Mutated:
+    return _soil_layer_mutant(case, "missing-soil-layer", -1)
 
 
 @_operator(MutationInfo(

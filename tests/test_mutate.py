@@ -129,6 +129,52 @@ def test_wide_channel_changes_only_the_width(synthetic, tmp_path):
         mutate_case(case, "wide-channel", tmp_path / "x", {"share": 0})
 
 
+def test_deep_cut_changes_only_the_cut_height(synthetic, tmp_path):
+    path, work = synthetic
+    case = DhsvmCase(path, work)
+    mutate_case(case, "deep-cut", tmp_path / "mut", {"factor": 3})
+    old, new = case.stream_map, read_stream_map(tmp_path / "mut" / "stream.map.dat")
+    stem = np.isin(old.segment, [2, 3, 5])
+    assert (new.cut_height[stem] == 4.5).all()  # 1.5 m of soil everywhere
+    assert (new.cut_height[~stem] == old.cut_height[~stem]).all()
+    for column in ("row", "col", "segment", "length", "cut_width"):
+        assert (getattr(new, column) == getattr(old, column)).all()
+
+
+def test_soil_depth_mutations(synthetic, tmp_path):
+    path, work = synthetic
+    case = DhsvmCase(path, work)
+
+    def depth(name, params=None):
+        mutated, _ = mutate_case(case, name, tmp_path / "mut", params)
+        return DhsvmCase(mutated, work).soil_depth
+
+    new = depth("nan-soil-depth", {"cells": 4})
+    changed = np.isnan(new)
+    assert changed.sum() == 4 and case.mask[changed].all()
+    assert (new[~changed] == case.soil_depth[~changed]).all()
+    assert (depth("soil-depth-cm") == 100 * case.soil_depth).all()
+    with pytest.raises(MutationError, match="cannot change"):
+        depth("nan-soil-depth", {"cells": 0})
+
+
+def test_soil_table_mutations(synthetic, tmp_path):
+    path, work = synthetic
+    case = DhsvmCase(path, work)
+
+    def entries(name):
+        mutated, m = mutate_case(case, name, tmp_path / "mut")
+        cfg = DhsvmConfig.read(mutated)
+        return {key: [float(v) for v in cfg.get("SOILS", key).split()] for _, key in m.values}
+
+    assert entries("field-capacity-above-porosity") == {
+        "Field Capacity 1": pytest.approx([0.21, 0.21, 0.41])}
+    assert entries("porosity-at-field-capacity") == {"Field Capacity 1": [0.45, 0.43, 0.40]}
+    assert entries("soil-table-units") == {
+        "Bubbling Pressure 1": pytest.approx([15] * 3),  # cm
+        "Vertical Conductivity 1": pytest.approx([2.16] * 3)}  # cm/h
+
+
 def test_map_swap_row_col(synthetic, tmp_path):
     path, work = synthetic
     case = DhsvmCase(path, work)

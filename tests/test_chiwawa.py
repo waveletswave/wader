@@ -114,6 +114,22 @@ def test_original_case_passes_the_class_soil_depth_and_state_rules(chiwawa_input
         (n, 425 * 300 * 4 * n) for n in (5, 8, 10)]
 
 
+def test_original_case_passes_the_soil_rules(chiwawa_input, chiwawa_workdir):
+    res = by_id(dhsvm.check(chiwawa_input, chiwawa_workdir))
+    for rid in ("DHSVM-SOIL-001", "DHSVM-SOIL-002", "DHSVM-SOIL-003", "DHSVM-NET-008"):
+        assert res[rid].outcome == Outcome.PASS and not res[rid].findings, res[rid].summary
+    table = res["DHSVM-SOIL-001"].metrics
+    assert table["classes"] == 1 and table["ranges"]["Porosity"] == pytest.approx([0.47, 0.47])
+    assert res["DHSVM-SOIL-002"].metrics == {
+        "tested_cells": 55046, "cells_that_do_not_match": 0, "combinations": 1}
+    assert res["DHSVM-SOIL-003"].metrics["soil_depth_m"] == pytest.approx([0.97, 1.37, 1.52],
+                                                                          abs=0.005)
+    # 85% of PNNL's records are cut to 0.95 x soil depth, and none is deeper than the soil
+    cuts = res["DHSVM-NET-008"].metrics
+    assert (cuts["records"], cuts["deeper_than_soil"]) == (4566, 0)
+    assert cuts["median_ratio"] == pytest.approx(0.95, abs=1e-4) and cuts["max_ratio"] < 1
+
+
 def test_case_as_distributed_has_no_output_directory(chiwawa, chiwawa_input, chiwawa_workdir):
     """RUN-002 finds a real problem in the reference case: its INPUT names
     TestCase/Chiwawa/output/, which the repository does not contain. DHSVM stops on it

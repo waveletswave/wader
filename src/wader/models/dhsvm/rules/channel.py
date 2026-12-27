@@ -1,4 +1,5 @@
-"""How a channel fits into the grid cells that hold it (DHSVM-NET-012).
+"""How a channel fits into the grid cells that hold it: its depth against the depth of the
+soil (DHSVM-NET-008), and its area against the area of the cell (DHSVM-NET-012).
 
 Source references are to pnnl/DHSVM-PNNL@e6f333d (DHSVM/sourcecode/).
 """
@@ -22,6 +23,91 @@ from wader.models.dhsvm.case import DhsvmCase
 MODEL = "dhsvm"
 SRC = "DHSVM-PNNL@e6f333d "
 CAP = 20  # cells and segments listed per finding
+
+
+def _used_records(case: DhsvmCase) -> np.ndarray:
+    """Which stream map records lie in a basin cell. DHSVM never uses the others
+    (DHSVM-NET-007)."""
+    sm, g = case.stream_map, case.grid
+    used = (sm.row >= 0) & (sm.row < g.nrows) & (sm.col >= 0) & (sm.col < g.ncols)
+    used[used] = case.mask[sm.row[used], sm.col[used]]
+    if not used.any():
+        raise NotApplicable("no stream map record lies in a basin cell (see DHSVM-NET-007)")
+    return used
+
+
+# ------------------------------------------------------------------ NET-008
+NET_008 = RuleInfo(
+    id="DHSVM-NET-008",
+    title="No channel is cut deeper than the soil of its cell",
+    level="L1",
+    severity=Severity.WARNING,
+    rationale=(
+        "The cut height of a stream map record says how far down the channel drains the soil of "
+        "its cell. If it is greater than the soil depth there, DHSVM puts 0.95 x soil depth in "
+        "its place. All it says is 'warning overriding cut depths with 0.95 soil depth', once "
+        "per record and without the record's line or cell. The run then has other channels than "
+        "the stream map, and nobody who reads the files can see it. Many such records mean that "
+        "the cut heights were made for another soil depth map, or in another unit. Records "
+        "outside the basin do not count, and negative cut heights and soil depths belong to "
+        "DHSVM-NET-007."
+    ),
+    evidence=(
+        Evidence(
+            "channel_grid_read_map compares each cut height with the soil depth of its cell as "
+            "it reads the map. If it is greater, it prints the line and stores soil depth x "
+            "0.95. A cut height equal to the soil depth is kept.",
+            Status.VERIFIED_SOURCE,
+            SRC + "channel_grid.c:296-308",
+        ),
+        Evidence(
+            "Chiwawa with the cut heights along the main stem set to twice the soil depth gives "
+            "the same output, byte for byte, as with 0.95 x soil depth written there. It ends "
+            "with exit status 0 and prints the line once per changed record.",
+            Status.VERIFIED_EXPERIMENT,
+            "tests/test_dhsvm_runs.py::test_a_cut_deeper_than_the_soil_is_replaced (2026-12-26)",
+        ),
+    ),
+    mutations=("deep-cut",),
+)
+
+
+@register(MODEL, NET_008)
+def check_net_008(case: DhsvmCase, params: dict) -> CheckOutput:
+    sm, used = case.stream_map, _used_records(case)
+    cut = sm.cut_height[used].astype("f4")  # DHSVM compares two C floats
+    soil = case.soil_depth[sm.row[used], sm.col[used]].astype("f4")
+    known = np.isfinite(soil) & (soil > 0)  # the rest belongs to NET-007 and SOIL-003
+    if not known.any():
+        raise NotApplicable("no stream map record lies in a cell with a soil depth above 0 "
+                            "(see DHSVM-NET-007 and DHSVM-SOIL-003)")
+    ratio = np.zeros(len(cut))
+    ratio[known] = cut[known].astype("f8") / soil[known].astype("f8")
+    deeper = np.flatnonzero(known & (cut > soil))
+    findings = []
+    if len(deeper):
+        order = deeper[np.argsort(-ratio[deeper], kind="stable")]
+        k = int(order[0])
+        lines, segments = sm.lineno[used][order], sm.segment[used][order]
+        findings.append(Finding(
+            NET_008.id, Severity.WARNING,
+            f"{len(deeper)} of {len(cut)} stream map records have a cut height above the soil "
+            f"depth of their cell, up to {ratio[k]:.3g} times (line {int(lines[0])}: "
+            f"{float(cut[k]):.4g} m in {float(soil[k]):.4g} m of soil). DHSVM puts 0.95 x soil "
+            "depth in its place, and the line it prints names neither the record nor the cell",
+            where={"n_records": len(deeper), "lines": [int(v) for v in lines[:CAP]],
+                   "segments": sorted({int(v) for v in segments})[:CAP]},
+            values={"max_ratio": float(ratio[k]), "share_of_records": len(deeper) / len(cut)},
+        ))
+    median = float(np.median(ratio[known]))
+    return CheckOutput(
+        summary=(f"{len(deeper)} of {len(cut)} records are cut deeper than the soil" if findings
+                 else f"{len(cut)} records: no channel is cut deeper than the soil")
+                + f"; the median cut is {median:.0%} of the soil depth",
+        findings=findings,
+        metrics={"records": len(cut), "deeper_than_soil": len(deeper),
+                 "max_ratio": float(ratio.max()), "median_ratio": median})
+
 
 # ------------------------------------------------------------------ NET-012
 NET_012 = RuleInfo(
@@ -89,11 +175,7 @@ NET_012 = RuleInfo(
 
 @register(MODEL, NET_012)
 def check_net_012(case: DhsvmCase, params: dict) -> CheckOutput:
-    sm, g, mask = case.stream_map, case.grid, case.mask
-    used = (sm.row >= 0) & (sm.row < g.nrows) & (sm.col >= 0) & (sm.col < g.ncols)
-    used[used] = mask[sm.row[used], sm.col[used]]
-    if not used.any():
-        raise NotApplicable("no stream map record lies in a basin cell (see DHSVM-NET-007)")
+    sm, g, used = case.stream_map, case.grid, _used_records(case)
     # table reals are C floats, the sums are doubles, and the area is a float again
     width = np.maximum(sm.cut_width[used].astype("f4"), 0)  # NET-007 reports negative values
     length = np.maximum(sm.length[used].astype("f4"), 0)
