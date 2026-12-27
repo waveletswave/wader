@@ -133,14 +133,32 @@ class DhsvmCase:
         return m.data.astype("float64")
 
     @cached_property
-    def mask(self) -> np.ndarray:
-        """Boolean in-basin mask: ``INBASIN(x) = x != OUTSIDEBASIN`` (settings.h:27)."""
+    def mask_values(self) -> np.ndarray:
+        """The basin mask as it is in the file, one byte for each cell."""
         self._require_bin()
         g = self.grid
         with self._guard("basin mask"):
             m = read_bin_map(self.path("TERRAIN", "Basin Mask File"), g.nrows, g.ncols,
                              MASK_DTYPE)
-        return m.data != self.outside_basin_value
+        return m.data
+
+    @cached_property
+    def mask(self) -> np.ndarray:
+        """Boolean in-basin mask: ``INBASIN(x) = x != OUTSIDEBASIN`` (settings.h:27)."""
+        return self.mask_values != self.outside_basin_value
+
+    @cached_property
+    def routing_neighbours(self) -> int:
+        """``[OPTIONS] Routing Neighbors``, 4 or 8; 4 without the entry (InitConstants.c:102,
+        163-178)."""
+        if self.config.entry("OPTIONS", "Routing Neighbors") is None:
+            return 4
+        with self._guard("[OPTIONS]"):
+            value = self.config.get_int("OPTIONS", "Routing Neighbors")
+        if value not in (4, 8):
+            raise InputProblem(f"[OPTIONS] Routing Neighbors = {value} is not 4 or 8; DHSVM "
+                               "stops (error 51, InitConstants.c:163-177)")
+        return value
 
     @cached_property
     def soil_depth(self) -> np.ndarray:
