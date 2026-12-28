@@ -9,6 +9,7 @@ from wader.models.dhsvm.rules import (  # noqa: F401
     met,
     net,
     options,
+    output,
     reading,
     run,
     soil,
