@@ -15,7 +15,6 @@ import re
 import shutil
 import subprocess
 from collections.abc import Callable
-from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -30,6 +29,7 @@ from conftest import (
     START,
     STATIONS,
     Entries,
+    Got,
     _missing,
     changed,
     forcing_records,
@@ -58,53 +58,6 @@ STEPS = 57  # of the synthetic case, from 10/01/1970-00 to 10/08/1970-00
 
 
 # ------------------------------------------------------------------ the synthetic case
-@dataclass
-class Got:
-    status: int
-    log: str
-    files: dict[str, bytes]
-    report: object  # of wader, on the same INPUT
-
-    @property
-    def ended(self) -> bool:
-        return self.status == 0 and "END OF MODEL RUN" in self.log
-
-    def found(self, rule: str) -> list:
-        [result] = [r for r in self.report.results if r.rule.id == f"DHSVM-{rule}"]
-        return [f for f in result.findings if f.severity > Severity.INFO]
-
-    @property
-    def errors(self) -> list:
-        return [f for r in self.report.results for f in r.findings if f.severity == Severity.ERROR]
-
-    def balance(self, key: str) -> float:
-        """A number of Mass.Final.Balance, mm."""
-        text = self.files["Mass.Final.Balance"].decode()
-        return float(re.search(rf"{re.escape(key)} \.+\s+(\S+)", text)[1])
-
-
-@pytest.fixture
-def quick(dhsvm_bin, short_tmp) -> Callable[..., Got]:
-    """Run DHSVM and wader on the synthetic case with another INPUT."""
-    count = iter(range(10**6))
-
-    def run(text: str = INPUT_TEMPLATE, prepare: Callable[[Path], None] | None = None) -> Got:
-        work = short_tmp / str(next(count))
-        path = make_synthetic_case(work)
-        path.write_bytes(text.encode("latin-1"))
-        if prepare:
-            prepare(work)
-        report = dhsvm.check(path, work)
-        got = subprocess.run([str(dhsvm_bin), path.name], cwd=work, capture_output=True,
-                             timeout=120)
-        out = work / "output"
-        files = {p.name: p.read_bytes() for p in sorted(out.iterdir()) if p.is_file()}
-        shutil.rmtree(work)
-        return Got(got.returncode, (got.stdout + got.stderr).decode("latin-1"), files, report)
-
-    return run
-
-
 def stops(got: Got, status: int | str, message: str = "") -> None:
     assert (got.status < 0 if status == CRASH else got.status == status), got.log[-1500:]
     assert message in got.log
@@ -615,7 +568,8 @@ def test_a_mask_without_a_basin(quick):
     # the rules that look at basin cells have nothing to say, and none of them fails to run
     assert not [r for r in got.report.results if r.outcome == Outcome.ERROR]
     skipped = {r.rule.id for r in got.report.results if "DHSVM-CFG-005" in r.summary}
-    assert skipped == {"DHSVM-MET-003", "DHSVM-NET-006", "DHSVM-SOIL-003"}
+    assert skipped == {"DHSVM-MET-003", "DHSVM-NET-006", "DHSVM-SOIL-003", "DHSVM-STA-003",
+                       "DHSVM-STA-004"}
 
 
 @pytest.mark.parametrize(("latitude", "longitude", "light"), [
