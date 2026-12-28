@@ -49,12 +49,6 @@ class Entry:
     lineno: int  # 1-based physical line number
 
 
-@dataclass(frozen=True)
-class ReadNote:
-    lineno: int
-    message: str
-
-
 def make_key_string(text: str) -> str:
     """Python port of ``MakeKeyString`` (GetInit.c:263-291)."""
     out: list[str] = []
@@ -74,11 +68,16 @@ def make_key_string(text: str) -> str:
 
 
 def strip_line(text: str) -> str:
-    """Python port of ``Strip`` (GetInit.c:235-261)."""
-    cut = text.find("#")
-    if cut >= 0:
-        text = text[:cut]
-    return text.strip(_C_SPACE)
+    """Python port of ``Strip`` (GetInit.c:235-261). A zero byte ends a text in C."""
+    return text.partition("\0")[0].partition("#")[0].strip(_C_SPACE)
+
+
+def _count_lines(text: str) -> int:
+    """Python port of ``CountLines`` (GetInit.c:485-496). It keeps each character in a C ``char``,
+    so where that has a sign, as on x86, a byte 0xFF looks like the end of the file. Where it has
+    none, as on Linux for ARM, no byte does, and DHSVM never gets to the end."""
+    end = text.find("\xff")
+    return text.count("\n", 0, len(text) if end < 0 else end)
 
 
 def _fgets_reads(text: str) -> list[tuple[int, str]]:
@@ -93,7 +92,7 @@ def _fgets_reads(text: str) -> list[tuple[int, str]]:
         if j >= 0:
             lineno += 1
         i = end
-    return reads[: text.count("\n")]
+    return reads[: _count_lines(text)]
 
 
 def c_int(text: str) -> int | None:
@@ -205,7 +204,9 @@ class DhsvmConfig:
         self.text = text
         self.entries: list[Entry] = []
         self.sections: list[tuple[str, int]] = []  # (normalized name, line number)
-        self.notes: list[ReadNote] = []
+        self.headless: list[Entry] = []  # before the first section, where DHSVM never looks
+        self.dropped: list[tuple[int, str]] = []  # neither a section nor an entry (GetInit.c:440)
+        self.last_line = 0  # that DHSVM reads
         self._parse()
 
     @classmethod
@@ -215,34 +216,21 @@ class DhsvmConfig:
 
     # ----------------------------------------------------------------- parsing
     def _parse(self) -> None:
-        text = self.text
-        reads = _fgets_reads(text)
-        physical = text.split("\n")
-        for lineno, line in enumerate(physical, start=1):
-            if len(line.rstrip("\r")) > BUFSIZE - 2:
-                self.notes.append(
-                    ReadNote(lineno, f"line is {len(line)} characters long; DHSVM reads at most "
-                             f"{BUFSIZE - 1} per read, so it is split (GetInit.c:438)")
-                )
-        if not text.endswith("\n") and strip_line(physical[-1]):
-            self.notes.append(
-                ReadNote(len(physical), "last line has no trailing newline, so DHSVM never "
-                         f"reads it (GetInit.c:434-438): {physical[-1].strip()!r}")
-            )
         section: str | None = None
-        for lineno, chunk in reads:
+        for lineno, chunk in _fgets_reads(self.text):
+            self.last_line = lineno
             buf = strip_line(chunk)
             if buf.startswith("[") and "]" in buf:
-                name = make_key_string(strip_line(buf[1 : buf.index("]")]))
-                section = name
-                self.sections.append((name, lineno))
+                section = make_key_string(strip_line(buf[1 : buf.index("]")]))
+                self.sections.append((section, lineno))
             elif "=" in buf:
                 key, _, value = buf.partition("=")
-                if section is None:
-                    continue  # never reachable through LocateSection
-                self.entries.append(
-                    Entry(section, make_key_string(strip_line(key)), strip_line(value), lineno)
-                )
+                entry = Entry(section or "", make_key_string(strip_line(key)), strip_line(value),
+                              lineno)
+                # LocateSection never gets to what stands before the first section
+                (self.headless if section is None else self.entries).append(entry)
+            elif buf:
+                self.dropped.append((lineno, buf))
 
     # ------------------------------------------------------------------ lookup
     def _section_index(self, section: str) -> int | None:
@@ -314,6 +302,39 @@ class DhsvmConfig:
         if comment:
             new_body += " " * max(1, len(body) - len(new_body))
         lines[e.lineno - 1] = line[: eq + 1] + new_body + comment + cr
+        return DhsvmConfig("\n".join(lines), self.path)
+
+    def with_name(self, section: str, key: str, name: str) -> DhsvmConfig:
+        """A copy in which the entry ``[section] key`` is called ``name``."""
+        e = self.entry(section, key)
+        if e is None:
+            raise ConfigError(f"[{section}] {key!r} not found; cannot rename it")
+        lines = self.text.split("\n")
+        left, eq, right = lines[e.lineno - 1].partition("=")
+        words = left.rstrip()
+        lines[e.lineno - 1] = name.ljust(len(words)) + left[len(words):] + eq + right
+        return DhsvmConfig("\n".join(lines), self.path)
+
+    def without(self, section: str, key: str) -> DhsvmConfig:
+        """A copy without the line of ``[section] key``."""
+        e = self.entry(section, key)
+        if e is None:
+            raise ConfigError(f"[{section}] {key!r} not found; cannot take it out")
+        lines = self.text.split("\n")
+        del lines[e.lineno - 1]
+        return DhsvmConfig("\n".join(lines), self.path)
+
+    def with_entry(self, section: str, key: str, value: str) -> DhsvmConfig:
+        """A copy with the value of ``[section] key`` replaced, or with the entry added as the
+        first of its section if there is none."""
+        if self.entry(section, key) is not None:
+            return self.with_value(section, key, value)
+        idx = self._section_index(section)
+        if idx is None:
+            raise ConfigError(f"the INPUT has no section [{section}]")
+        lines = self.text.split("\n")
+        cr = "\r" * lines[self.sections[idx][1] - 1].endswith("\r")
+        lines.insert(self.sections[idx][1], f"{key} = {value}{cr}")
         return DhsvmConfig("\n".join(lines), self.path)
 
     def write(self, path: str | Path) -> Path:

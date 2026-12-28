@@ -26,7 +26,8 @@ independent of every generator, so that its verdicts can be trusted.
    its error, and a test on a clean reference case showing that it raises no
    false alarm. Add the mutation operator to
    `src/wader/models/dhsvm/mutate.py` (or `mutate_vegetation.py`,
-   `mutate_forcing.py`) and list it in the rule's `mutations`.
+   `mutate_forcing.py`, `mutate_input.py`) and list it in the rule's
+   `mutations`.
 3. **Never commit reference data.** Fetch data from upstream at test time and
    cache it locally (`${WADER_CACHE:-~/.cache/wader}`). The pinned commit of
    DHSVM-PNNL has no license file. Upstream added one on 2026-12-19
@@ -34,9 +35,10 @@ independent of every generator, so that its verdicts can be trusted.
    data of the test cases.
 4. **Do not open pull requests against WW-DHSVM directly.** Write problems up as
    issues first; its maintainer asked for issue-first.
-5. **Keep DHSVM output directory paths short** (about 80 characters at most).
-   DHSVM builds output file names in fixed 100-character buffers
-   (InitDump.c:70, 97; rule RUN-001). Prefer relative output paths.
+5. **Keep DHSVM output directory paths short** (78 characters at most). DHSVM
+   builds output file names in fixed 100-character buffers
+   (RouteSubSurface.c:125, 342; InitDump.c:70, 97; rule RUN-001). Prefer
+   relative output paths.
 6. **Write repository documents in English:** README, CLAUDE.md and code comments.
 
 ## Conventions
@@ -66,14 +68,19 @@ independent of every generator, so that its verdicts can be trusted.
   reject that file, table errors included; NET-003 covers the links. SOIL-001
   and VEG-001 do the same for the soil table and the vegetation table. CFG-002
   owns the period, CFG-001 the place of the sun, MET-001 the stations and
-  whether their files exist, and MET-004 what DHSVM cannot read in them. Do not
-  report the same defect from two rules; raise `NotApplicable` and name the
-  rule that owns it.
+  whether their files exist, and MET-004 what DHSVM cannot read in them.
+  CFG-004 owns the options and what they need, CFG-005 the grid and the
+  constants, RUN-002 whether the output directory is there, and RUN-004 the
+  rest of [OUTPUT]. CFG-003 says which lines DHSVM does not read as they stand;
+  an entry that is missing for that reason belongs to its own rule, unless
+  DHSVM takes a value of its own and goes on. Do not report the same defect
+  from two rules; raise `NotApplicable` and name the rule that owns it.
 - **Say what DHSVM does, and show it.** A finding says what DHSVM does with
   the input ("DHSVM rejects the network (exit 5)", "DHSVM never uses this
   record"). Every mutation states what DHSVM does with the mutant
-  (`MutationInfo.dhsvm`), and `tests/test_dhsvm_runs.py` or
-  `tests/test_dhsvm_forcing.py` must run DHSVM on it;
+  (`MutationInfo.dhsvm`), and `tests/test_dhsvm_runs.py`,
+  `tests/test_dhsvm_forcing.py` or `tests/test_dhsvm_input.py` must run DHSVM
+  on it;
   `test_every_mutation_has_a_dhsvm_experiment` fails otherwise. Reading the
   source is not enough: an experiment corrected the first reading of what
   DHSVM does with map records outside the basin mask.
@@ -81,18 +88,25 @@ independent of every generator, so that its verdicts can be trusted.
   or `dhsvm` (a DHSVM executable). They skip when the data are missing, unless
   `WADER_REQUIRE_CASES=1` is set. CI sets it, so these tests can never be
   skipped silently there.
+- **DHSVM computes the synthetic case** of `tests/conftest.py` in a few
+  hundredths of a second, so experiments that need no real basin use it
+  (`quick` in `tests/test_dhsvm_input.py`). Keep it a case that DHSVM runs and
+  that passes every rule.
 - **Findings in the reference case are tested as findings.** Chiwawa as
   distributed fails DHSVM-NET-013 (its outlet is written as -1), DHSVM-NET-014
   (the water of 147 cells reaches no channel), DHSVM-CFG-001 (its forcing comes
-  three hours late) and DHSVM-RUN-002 (its INPUT names an output directory the
-  repository does not contain). `tests/test_chiwawa.py` asserts all four, and
-  tests the clean case of those rules on a copy of the INPUT with these things
-  put right. Never create files inside the cached case to make a test pass.
-- **State directories need short paths.** DHSVM builds state file names in a
-  128-character buffer (InitModelState.c:57), which leaves 85 characters for
-  the directory. `mutate_case` refuses a longer one, and tests that write a
-  state directory use the `short_tmp` fixture, because pytest's own temporary
-  paths can be longer than that.
+  three hours late), DHSVM-CFG-003 (its INPUT sets a multiplier under a name
+  that DHSVM no longer looks up) and DHSVM-RUN-002 (its INPUT names an output
+  directory the repository does not contain). `tests/test_chiwawa.py` asserts
+  all five, and tests the clean case of those rules on a copy of the INPUT with
+  these things put right. Never create files inside the cached case to make a
+  test pass.
+- **State and output directories need short paths.** DHSVM builds state file
+  names in a 128-character buffer (InitModelState.c:57), which leaves 85
+  characters for the directory, and 78 are left for the output directory.
+  `mutate_case` refuses a longer state directory, and tests that write one of
+  the two use the `short_tmp` fixture, because pytest's own temporary paths can
+  be longer than that.
 
 ## Commands
 
@@ -112,6 +126,8 @@ scripts/demo_reverse_network.sh          # the reversed-network demo
 ```
 src/wader/core/              rules, findings, registry, reports (model-independent)
 src/wader/models/dhsvm/      config.py  INPUT parser (DHSVM semantics), dates
+                             entries.py every entry that DHSVM looks up, what it takes without
+                                        it, and entries of other versions
                              io.py      binary maps, stream network/map/class tables
                              case.py    a setup as DHSVM sees it (paths, grid, maps, tables, period)
                              maps.py    which binary maps and state files DHSVM reads, and how many bytes
@@ -121,21 +137,27 @@ src/wader/models/dhsvm/      config.py  INPUT parser (DHSVM semantics), dates
                              sun.py     DHSVM's own sun (CalcSolar.c) beside the true one
                              flow.py    DHSVM's own flow directions (SlopeAspect.c), and
                                         where the water ends that follows them
-                             rules/     cfg.py (CFG-*), met.py (MET-*),
+                             outputs.py the variables that DHSVM can be asked for (VarID.c), and
+                                        the times at which it writes
+                             rules/     cfg.py (CFG-001, CFG-002), reading.py (CFG-003),
+                                        options.py (CFG-004), constants.py (CFG-005),
+                                        met.py (MET-*),
                                         net.py (NET-*), channel.py (NET-008, NET-012),
                                         drainage.py (NET-014),
                                         map.py (MAP-*), soil.py (SOIL-*),
-                                        vegetation.py (VEG-*), sta.py (STA-*), run.py (RUN-*);
+                                        vegetation.py (VEG-*), sta.py (STA-*),
+                                        run.py (RUN-002), output.py (RUN-001, -003, -004);
                                         table.py reads and judges the numbers of the soil
                                         and vegetation tables
                              mutate.py  error-injection operators; mutate_vegetation.py has
                                         those of the vegetation table, mutate_forcing.py
-                                        those of the weather, the clock and the period
+                                        those of the weather, the clock and the period, and
+                                        mutate_input.py those of the INPUT and its output
 src/wader/cli.py             wader check | rules | mutate | mutations
 cases/chiwawa/               fetch.py (sparse checkout), run.py (DHSVM run)
 scripts/                     build_dhsvm.sh, demo_reverse_network.sh
 tests/                       unit tests and conformance tests (Chiwawa and mutations);
-                             dhsvm_directions.c, dhsvm_sun.c and dhsvm_records.c call DHSVM's
-                             flow directions, its sun and its reader of station files without
-                             the model
+                             dhsvm_directions.c, dhsvm_sun.c, dhsvm_records.c and
+                             dhsvm_entries.c call DHSVM's flow directions, its sun and its
+                             readers of station files and of the INPUT without the model
 ```

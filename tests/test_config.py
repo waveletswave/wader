@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from datetime import datetime
 
+import pytest
+
 from wader.models.dhsvm.config import (
+    ConfigError,
     DhsvmConfig,
     c_float,
     c_floats,
@@ -52,15 +55,38 @@ def test_lookup_rules():
 
 def test_last_line_without_newline_is_not_read():
     c = DhsvmConfig("[AREA]\nGrid spacing = 90\nNumber of Rows = 10")
-    assert c.get("AREA", "Number of Rows") is None
-    assert any("no trailing newline" in n.message for n in c.notes)
+    assert c.get("AREA", "Number of Rows") is None and c.last_line == 2
+    assert DhsvmConfig(c.text + "\n").get("AREA", "Number of Rows") == "10"
 
 
 def test_long_line_is_split():
     c = DhsvmConfig("[AREA]\nGrid spacing = " + "9" * 300 + "\nNumber of Rows = 10\n")
-    assert any("characters long" in n.message for n in c.notes)
-    # the split pushes the last line out of DHSVM's read loop (GetInit.c:434-438)
-    assert c.get("AREA", "Number of Rows") is None
+    assert c.get("AREA", "Grid spacing") == "9" * (254 - len("Grid spacing = "))
+    # the rest of the line counts as a line, so the last one is not read (GetInit.c:434-438)
+    assert c.get("AREA", "Number of Rows") is None and c.last_line == 2
+    assert c.dropped == [(2, "9" * (300 + len("Grid spacing = ") - 254))]
+
+
+def test_the_rest_of_a_long_comment_is_no_comment():
+    c = DhsvmConfig("[AREA]\n#" + "x" * 253 + "Grid spacing = 30\nGrid spacing = 90\n\n")
+    assert c.get("AREA", "Grid spacing") == "30"
+
+
+def test_a_byte_ff_ends_the_count_of_lines():
+    # CountLines (GetInit.c:485-496) keeps the characters in a char, and there 0xFF is EOF
+    c = DhsvmConfig("[AREA]  # \xff\nGrid spacing = 90\nNumber of Rows = 10\n")
+    assert not c.sections and c.last_line == 0
+    c = DhsvmConfig("[AREA]\nGrid spacing = 90\nNumber of Rows = 10  # \xff\n")
+    assert c.get("AREA", "Grid spacing") == "90" and c.get("AREA", "Number of Rows") is None
+
+
+def test_what_dhsvm_reads_and_drops():
+    c = DhsvmConfig("Format = BIN\n[OPTIONS]\nExtent : BASIN  # no '='\n\n# a comment\n"
+                    "Shading = TRUE\0 or not\n")
+    assert [(e.section, e.key) for e in c.headless] == [("", "FORMAT")]
+    assert c.get("OPTIONS", "Format") is None
+    assert c.dropped == [(3, "Extent : BASIN")]
+    assert c.get("OPTIONS", "Shading") == "TRUE"  # a zero byte ends the text
 
 
 def test_c_int_and_c_float_follow_strtol_strtod():
@@ -83,6 +109,23 @@ def test_with_value_keeps_everything_else():
     assert c.text.splitlines()[1] == (
         "Model End            = 11/01/1970-00     # Model end time")
     assert c.text.splitlines()[0] == "[TIME]"
+
+
+def test_an_entry_can_be_renamed_or_added():
+    text = "[OPTIONS]\nRouting Neighbors   = 8  # or 4\n[TIME]\r\nTime Step = 3\r\n"
+    c = DhsvmConfig(text)
+    assert c.with_name("OPTIONS", "Routing Neighbors", "Routing Neighbours").text.split("\n")[1] \
+        == "Routing Neighbours   = 8  # or 4"
+    assert c.with_name("OPTIONS", "Routing Neighbors", "Routing").text.split("\n")[1] \
+        == "Routing             = 8  # or 4"
+    assert c.with_entry("OPTIONS", "Routing Neighbors", "4").text == text.replace("8", "4")
+    more = c.with_entry("TIME", "Model Start", "10/01/1970-00")
+    assert more.text.split("\n")[3] == "Model Start = 10/01/1970-00\r"
+    assert more.get("TIME", "Model Start") == "10/01/1970-00"
+    with pytest.raises(ConfigError, match="not found"):
+        c.with_name("TIME", "Routing Neighbors", "x")
+    with pytest.raises(ConfigError, match="no section"):
+        c.with_entry("AREA", "Grid spacing", "90")
 
 
 def test_scan_date_follows_sscandate():

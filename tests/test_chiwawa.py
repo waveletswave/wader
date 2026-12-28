@@ -22,6 +22,7 @@ pytestmark = pytest.mark.case_data
 TOPOLOGY = ("DHSVM-NET-004", "DHSVM-NET-005", "DHSVM-NET-006")
 FILES = ("DHSVM-MAP-001", "DHSVM-NET-001", "DHSVM-NET-003", "DHSVM-NET-007", "DHSVM-NET-010",
          "DHSVM-NET-012")
+OLD_ENTRY = ("CONSTANTS", "Precipitation Multiplier")
 
 
 def by_id(report):
@@ -37,11 +38,13 @@ def test_original_network_passes_topology_rules(chiwawa_input, chiwawa_workdir):
     [outlet] = res["DHSVM-NET-006"].metrics["outlets"]
     assert outlet["segment"] == 494 and outlet["distance_cells"] == 0.0
     assert outlet["direct_inflows"] == 2 and outlet["share_of_channel_length"] == 1.0
-    # As distributed, the case fails four rules: its outlet is written as -1 (a warning),
-    # some of its water reaches no channel (a warning), its forcing comes three hours late (an
-    # error), and its output directory does not exist (an error). All are tested below.
+    # As distributed, the case fails five rules: its outlet is written as -1 (a warning), some
+    # of its water reaches no channel (a warning), DHSVM does not look up one of its entries (a
+    # warning), its forcing comes three hours late (an error), and its output directory does not
+    # exist (an error). All are tested below.
     failing = {r.rule.id for r in report.results if r.outcome != Outcome.PASS}
-    assert failing == {"DHSVM-CFG-001", "DHSVM-NET-013", "DHSVM-NET-014", "DHSVM-RUN-002"}
+    assert failing == {"DHSVM-CFG-001", "DHSVM-CFG-003", "DHSVM-NET-013", "DHSVM-NET-014",
+                       "DHSVM-RUN-002"}
     assert report.exit_code() == 1
 
 
@@ -95,10 +98,11 @@ def earlier_forcing(case: DhsvmCase, folder: Path, hours: int = 3) -> str:
     return f"{folder}/"
 
 
-def test_the_case_put_right_passes_every_rule(chiwawa_input, chiwawa_workdir, tmp_path):
+def test_the_case_put_right_passes_every_rule(chiwawa_input, chiwawa_workdir, short_tmp):
     """With the outlet written as 0, an output directory that exists, the forcing three hours
-    earlier, and six more stream map records, one in each of the places where water ends that
-    reaches no channel."""
+    earlier, without the entry of an older DHSVM, and with six more stream map records, one in each
+    of the places where water ends that reaches no channel."""
+    tmp_path = short_tmp  # DHSVM has room for 78 characters of the output directory
     case = DhsvmCase(chiwawa_input, chiwawa_workdir)
     net = case.network
     fixed = tmp_path / "stream.network.dat"
@@ -109,6 +113,7 @@ def test_the_case_put_right_passes_every_rule(chiwawa_input, chiwawa_workdir, tm
     cfg = case.config.with_value("ROUTING", "Stream Network File", str(fixed))
     cfg = cfg.with_value("OUTPUT", "Output Directory", f"{tmp_path}/output/")
     cfg = cfg.with_value("METEOROLOGY", "Met File Path", earlier_forcing(case, tmp_path / "met"))
+    cfg = cfg.without(*OLD_ENTRY)
     cfg.write(tmp_path / "INPUT.outlet0")
     report = dhsvm.check(tmp_path / "INPUT.outlet0", chiwawa_workdir)
     failing = {r.rule.id: r for r in report.results if r.outcome != Outcome.PASS}
@@ -127,6 +132,39 @@ def test_the_case_put_right_passes_every_rule(chiwawa_input, chiwawa_workdir, tm
     cfg.with_value("ROUTING", "Stream Map File", str(more)).write(tmp_path / "INPUT.drained")
     report = dhsvm.check(tmp_path / "INPUT.drained", chiwawa_workdir)
     assert {r.outcome for r in report.results} == {Outcome.PASS}, report.to_text()
+
+
+def test_the_input_has_an_entry_of_an_older_dhsvm(chiwawa_input, chiwawa_workdir, tmp_path):
+    """CFG-003 finds a real problem in the reference case: DHSVM has not looked up `Precipitation
+    Multiplier` since October 2018, and its INPUT sets it to 0.00015. DHSVM takes 0 instead
+    (tests/test_dhsvm_input.py::test_an_entry_of_an_older_dhsvm_has_no_effect)."""
+    res = by_id(dhsvm.check(chiwawa_input, chiwawa_workdir))["DHSVM-CFG-003"]
+    old, *others = res.findings
+    assert old.severity == Severity.WARNING and old.where["lines"] == [105]
+    assert "Its name is Precipitation Multiplier Map now; DHSVM takes 0 without a message" \
+        in old.message
+    # the others are of no matter: four entries that ask for nothing, and the sky view map
+    assert [f.severity for f in others] == [Severity.INFO] * 5
+    assert [f.where["entry"] for f in others] == [
+        "[OPTIONS] Overland Routing", "[SOILS] Residual Water Content 1", "[SOILS] Mannings N 1",
+        "[VEGETATION] Canopy Gap Diameter 1", "[OPTIONS] Skyview Data Path"]
+    config = DhsvmCase(chiwawa_input, chiwawa_workdir).config
+    config.without(*OLD_ENTRY).write(tmp_path / "INPUT")
+    res = dhsvm.check(tmp_path / "INPUT", chiwawa_workdir, rules=["CFG-003"]).results[0]
+    assert res.outcome == Outcome.PASS and len(res.findings) == 5
+
+
+def test_original_case_passes_the_other_rules_on_the_input(chiwawa_input, chiwawa_workdir):
+    res = by_id(dhsvm.check(chiwawa_input, chiwawa_workdir))
+    for rid in ("DHSVM-CFG-004", "DHSVM-CFG-005", "DHSVM-RUN-001", "DHSVM-RUN-003",
+                "DHSVM-RUN-004"):
+        assert res[rid].outcome == Outcome.PASS and not res[rid].findings, res[rid].summary
+    assert res["DHSVM-CFG-004"].metrics["on"] == ["Gridded Met Data", "Shading",
+                                                  "Variable Light Transmittance"]
+    snow = res["DHSVM-CFG-005"].metrics
+    assert (snow["Snow Roughness"], snow["Snow Water Capacity"]) == (0.03, 0.06)
+    assert snow["Rain LAI Multiplier"] == 0.0001 and snow["Albedo Melting Min"] == 0.3
+    assert "Fresh Snow Albedo" not in snow  # DHSVM takes its 0.85
 
 
 def test_the_forcing_of_the_case_is_three_hours_late(chiwawa_input, chiwawa_workdir, tmp_path):
@@ -327,6 +365,11 @@ def test_mutations_are_caught(chiwawa_input, chiwawa_workdir, short_tmp, name):
         case = DhsvmCase(cfg.write(short_tmp / "INPUT"), chiwawa_workdir)
         season = by_id(dhsvm.check(case.input_path, chiwawa_workdir))["DHSVM-VEG-002"]
         assert season.outcome == Outcome.PASS
+    if name in ("misspelt-entry", "entry-in-wrong-section"):  # without the entry of an older DHSVM
+        case = DhsvmCase(case.config.without(*OLD_ENTRY).write(short_tmp / "INPUT"),
+                         chiwawa_workdir)
+        names = by_id(dhsvm.check(case.input_path, chiwawa_workdir))["DHSVM-CFG-003"]
+        assert names.outcome == Outcome.PASS
     mutated, m = mutate_case(case, name, short_tmp / "mut")
     res = by_id(dhsvm.check(mutated, chiwawa_workdir))
     for rid in m.info.targets:

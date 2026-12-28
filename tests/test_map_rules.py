@@ -144,10 +144,15 @@ def test_inputs_that_are_not_checked_are_named(work):
     assert "PRISM" in note.message and "lapse rate map" in note.message
 
 
-def test_formats_other_than_bin_are_not_evaluated(work):
-    set_input(work, ("Format               = BIN", "Format               = NETCDF"))
+@pytest.mark.parametrize(("value", "outcome", "words"), [
+    ("NETCDF", Outcome.ERROR, "map format NETCDF is not supported yet (wader reads BIN only)"),
+    ("BYTESWAP", Outcome.SKIP, "cannot use maps in the format BYTESWAP (see DHSVM-CFG-004)"),
+    ("GRID", Outcome.SKIP, "'GRID' is not BIN, NETCDF or BYTESWAP (see DHSVM-CFG-004)"),
+])
+def test_formats_other_than_bin_are_not_evaluated(work, value, outcome, words):
+    set_input(work, ("Format               = BIN", f"Format               = {value}"))
     res = check(work)
-    assert res.outcome == Outcome.ERROR and "NETCDF" in res.summary
+    assert res.outcome == outcome and words in res.summary
 
 
 def test_missing_entry_for_a_required_map_is_not_evaluated(work):

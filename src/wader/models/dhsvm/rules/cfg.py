@@ -26,7 +26,7 @@ from wader.core.rules import (
 )
 from wader.models.dhsvm.case import DhsvmCase
 from wader.models.dhsvm.config import c_float, scan_date
-from wader.models.dhsvm.forcing import EXIT_51, Forcing, Series, show
+from wader.models.dhsvm.forcing import EXIT_51, FARTHEST, Forcing, Series, show
 from wader.models.dhsvm.sun import hours_between, middle, on_clock
 
 MODEL = "dhsvm"
@@ -55,7 +55,8 @@ CFG_001 = RuleInfo(
         "the light during the run, by `max_drift_hours` or more. DHSVM also "
         "loses light with a time step of more than six hours that ends after midnight by the "
         "sun, and on a day on which the sun does not set. It stops if `Center Latitude`, `Center "
-        "Longitude` or `Time Zone Meridian` is not a number (L0)."
+        "Longitude` or `Time Zone Meridian` is not a number (L0), but takes any number: with "
+        "latitude and longitude the wrong way round, or in metres, it may have no sun at all."
     ),
     evidence=(
         Evidence(
@@ -134,6 +135,13 @@ CFG_001 = RuleInfo(
             + "test_dhsvm_needs_a_place_for_its_sun (2026-12-27)",
         ),
         Evidence(
+            "With Center Latitude = -122.998 and Center Longitude = 45.155, the wrong way round, "
+            "or with a longitude in metres of UTM DHSVM runs to its end, and no shortwave "
+            "reaches the ground.",
+            Status.VERIFIED_EXPERIMENT,
+            "tests/test_dhsvm_input.py::test_a_place_that_is_not_on_the_earth (2026-12-27)",
+        ),
+        Evidence(
             "On a day on which the sun does not set SolarDay takes the arc cosine of a number "
             "below -1. Sunrise is then not a number, no step is after it, and all shortwave "
             "becomes 0: with Center Latitude = -88 Chiwawa gets none in October.",
@@ -198,6 +206,16 @@ def check_cfg_001(case: DhsvmCase, params: dict) -> CheckOutput:
                 CFG_001.id, Severity.ERROR, f"[AREA] {key} = {text!r} is not finite. DHSVM takes "
                 "it, has no sun in any step and sets all shortwave to 0", where={"entry": key},
                 level="L1"))
+        elif abs(value) > FARTHEST[key]:
+            swapped = (key == "Center Latitude" and abs(value) <= 180 and
+                       abs(f.place["Center Longitude"] or 0) <= 90)
+            wrong.append(Finding(
+                CFG_001.id, Severity.ERROR,
+                f"[AREA] {key} = {text} does not lie between -{FARTHEST[key]} and "
+                f"{FARTHEST[key]} degrees. DHSVM takes it all the same, and its sun may be in "
+                "another place or never up" + (". Latitude and longitude look swapped"
+                                               if swapped else ""),
+                where={"entry": key}, level="L1"))
     if wrong:
         return CheckOutput("DHSVM does not have the place of its sun", wrong)
     series, steps = [s for s in f.require_records() if s.bright > 0], f.steps
@@ -211,6 +229,13 @@ def check_cfg_001(case: DhsvmCase, params: dict) -> CheckOutput:
     if days < params["min_days"]:
         return CheckOutput(f"{days:.1f} days are too few to compare the light of the forcing "
                            "with the sun", metrics=metrics)
+    count = max(s.used for s in series)
+    if not f.sun.top[:count].any():
+        return CheckOutput("the sun is never up in this run, but the forcing has light", [Finding(
+            CFG_001.id, Severity.ERROR,
+            f"the sun does not rise in this run at Center Latitude = {f.place['Center Latitude']:g}"
+            f", but the forcing has shortwave. DHSVM sets {dark:.1%} of it to 0",
+            where={"entry": "Center Latitude"}, values={"dark_share": dark}, level="L1")], metrics)
     findings = []
     if endless > params["max_dark_share"]:
         findings.append(Finding(
@@ -231,7 +256,6 @@ def check_cfg_001(case: DhsvmCase, params: dict) -> CheckOutput:
         return CheckOutput(
             f"a time step of {steps.hours:g} hours does not show at which hour the light comes; "
             f"DHSVM's sun is down for {dark + endless:.1%} of it", findings, metrics)
-    count = max(s.used for s in series)
     noon, _ = middle(f.sun.top[:count], f.sun.hour[:count])
     hour = on_clock(light)
     late, spread = hours_between(hour, noon), 1 - abs(light) / total

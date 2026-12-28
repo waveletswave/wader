@@ -18,6 +18,7 @@ bring their own state directory, with links to the files they leave alone.
 
 from __future__ import annotations
 
+import re
 import shutil
 from collections import Counter, defaultdict, deque
 from collections.abc import Callable
@@ -27,7 +28,7 @@ from pathlib import Path
 import numpy as np
 
 from wader.models.dhsvm.case import DhsvmCase
-from wader.models.dhsvm.config import c_floats
+from wader.models.dhsvm.config import DhsvmConfig, c_floats
 from wader.models.dhsvm.flow import EIGHT, MOST_STEPS, dead_ends, flow_directions
 from wader.models.dhsvm.io import replace_token, rewrite_network
 from wader.models.dhsvm.maps import (
@@ -75,8 +76,11 @@ class Mutated:
     changes: list[str] = field(default_factory=list)
     downstream: dict[int, int | None] | None = None  # topology operators only
     order: dict[int, int] | None = None
-    # INPUT (section, key) -> new text; "{out}" stands for the mutant's directory
+    # INPUT (section, key) -> new text; "{out}" stands for the mutant's directory, and
+    # "{fill:N}" for as many letters as make the whole text N characters long
     values: dict[tuple[str, str], str] = field(default_factory=dict)
+    # other changes of the INPUT, made after those
+    edits: list[Callable[[DhsvmConfig], DhsvmConfig]] = field(default_factory=list)
     # files of the mutant's own, by path below its directory: new content, or an
     # existing file to link to
     tree: dict[str, bytes] = field(default_factory=dict)
@@ -1168,6 +1172,20 @@ def output_no_slash(case: DhsvmCase, params: dict) -> Mutated:
 
 
 # ------------------------------------------------------------------ writing
+def _filled(value: str) -> str:
+    """Create the directory of a ``{fill:N}``, and return its path."""
+    m = re.search(r"\{fill:(\d+)\}", value)
+    if not m:
+        return value
+    room = int(m.group(1)) - len(value) + len(m.group(0))
+    if room < 1:
+        raise MutationError(f"the mutant's directory has more than {m.group(1)} characters; "
+                            "choose a shorter one, or a longer path")
+    value = value.replace(m.group(0), "o" * room)
+    Path(value).mkdir(parents=True, exist_ok=True)
+    return value
+
+
 def mutate_case(case: DhsvmCase, name: str, out_dir: str | Path,
                 params: dict | None = None) -> tuple[Path, Mutated]:
     """Write the mutant's files and ``out_dir/INPUT.<name>``.
@@ -1202,13 +1220,15 @@ def mutate_case(case: DhsvmCase, name: str, out_dir: str | Path,
         except OSError:  # no symbolic links here: copy instead
             shutil.copyfile(source, target)
     for (section, key), value in mutated.values.items():
-        value = value.replace("{out}", str(root))
+        value = _filled(value.replace("{out}", str(root)))
         if (section, key) == STATE_DIRECTORY and len(value) > STATE_PREFIX_MAX:
             raise MutationError(
                 f"the mutant's state directory {value} has {len(value)} characters, but "
                 f"DHSVM has room for {STATE_PREFIX_MAX} in front of a state file name "
                 "(InitModelState.c:57); choose a shorter output directory")
         config = config.with_value(section, key, value)
+    for change in mutated.edits:
+        config = change(config)
     input_path = out_dir / f"INPUT.{name}"
     config.write(input_path)
     return input_path, mutated

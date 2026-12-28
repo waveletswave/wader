@@ -38,8 +38,8 @@ MAP_001 = RuleInfo(
         "leading bytes, so a map written with another number type, grid size or number of "
         "data sets is read as different numbers (L1). The maps covered are the DEM, the "
         "basin mask, the soil and vegetation maps, the canopy gap map, snow parameter and "
-        "precipitation multiplier maps, the sky view map and the shading maps; format BIN "
-        "only."
+        "precipitation multiplier maps, the travel times of a unit hydrograph, the sky view map "
+        "and the shading maps; format BIN only."
     ),
     evidence=(
         Evidence(

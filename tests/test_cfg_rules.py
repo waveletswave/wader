@@ -227,6 +227,22 @@ def test_a_day_without_sunset_has_no_sun_in_dhsvm(work):
     assert "Center Latitude = -88 has such days in this run" in message
 
 
+@pytest.mark.parametrize("hours", [3, 24])
+def test_light_where_the_sun_does_not_rise(work, hours):
+    """At 85 degrees north the sun is down for the winter from the first days of October on."""
+    rows = forcing_records(12, hours)
+    for k, row in enumerate(rows):
+        row[0] = f"{START + timedelta(days=60, hours=hours * k):%m/%d/%Y-%H}"
+    for name in STATIONS:
+        write_records(work / "input" / f"{name.lower()}.txt", rows)
+    edit(work, "TIME", Time_Step=hours, Model_Start="11/30/1970-00", Model_End="12/10/1970-00")
+    edit(work, "AREA", Center_Latitude=85)
+    severity, level, message = only(check(work))
+    assert (severity, level) == (ERROR, "L1")
+    assert message == ("the sun does not rise in this run at Center Latitude = 85, but the "
+                       "forcing has shortwave. DHSVM sets 100.0% of it to 0")
+
+
 def test_the_right_clock_passes_everywhere(work):
     """Light that follows the sun, with clouds of its own on every day, in any time zone."""
     rng = np.random.default_rng(5)
@@ -264,6 +280,11 @@ def test_without_light_there_is_no_clock(work):
     ({"Center_Longitude": "123 W"}, "L0", "Center Longitude = '123 W' is not a number; DHSVM"),
     ({"Time_Zone_Meridian": ""}, "L0", "[AREA] Time Zone Meridian is missing or empty; DHSVM"),
     ({"Center_Latitude": "nan"}, "L1", "is not finite. DHSVM takes it, has no sun in any step"),
+    ({"Center_Latitude": "95"}, "L1", "Center Latitude = 95 does not lie between -90 and 90 deg"),
+    ({"Center_Longitude": "500195"}, "L1", "= 500195 does not lie between -360 and 360 degrees"),
+    ({"Time_Zone_Meridian": "1e30"}, "L1", "and its sun may be in another place or never up"),
+    ({"Center_Latitude": "-122.998", "Center_Longitude": "45.155"}, "L1",
+     "never up. Latitude and longitude look swapped"),
 ])
 def test_a_sun_without_a_place(work, values, level, words):
     edit(work, "AREA", **values)

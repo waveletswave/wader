@@ -48,6 +48,8 @@ TEMPERATURE, WIND, HUMIDITY = "air temperature", "wind speed", "relative humidit
 SHORTWAVE, LONGWAVE, RAIN = "shortwave", "longwave", "precipitation"
 EXIT_51 = "DHSVM stops ('Key not found or invalid entry', exit 51)"
 STEFAN_BOLTZMANN = 5.6696e-8  # W/m2/K4, constants.h:52
+# The place of DHSVM's sun: entries of [AREA], and how many degrees from 0 there can be
+FARTHEST = {"Center Latitude": 90, "Center Longitude": 360, "Time Zone Meridian": 360}
 _EPOCH = datetime(1970, 1, 1)
 _SPACE = rb"[ \t\n\v\f\r]*"
 _WORD = re.compile(_SPACE + rb"([^ \t\n\v\f\r]+)")
@@ -234,16 +236,16 @@ class Forcing:
     def place(self) -> dict[str, float | None]:
         """Where the sun of DHSVM shines: entries of [AREA], None for one that is not a number,
         on which DHSVM stops (InitConstants.c:466-477)."""
-        return {key: c_float(self.case.config.get("AREA", key, "") or "")
-                for key in ("Center Latitude", "Center Longitude", "Time Zone Meridian")}
+        return {key: c_float(self.case.config.get("AREA", key, "") or "") for key in FARTHEST}
 
     @cached_property
     def sun(self) -> Sun | None:
-        """The sun in every step, or None if its place is not given in numbers."""
-        place, s = list(self.place.values()), self.steps
-        if None in place or not all(map(math.isfinite, place)):
+        """The sun in every step, or None if its place is not one on the earth."""
+        place, s = self.place, self.steps
+        if any(v is None or not abs(v) <= FARTHEST[key] for key, v in place.items()):
             return None
-        return sun(np.datetime64(s.start, "s") + s.seconds * np.arange(s.count), s.hours, *place)
+        return sun(np.datetime64(s.start, "s") + s.seconds * np.arange(s.count), s.hours,
+                   *place.values())
 
     @cached_property
     def months(self) -> np.ndarray:
