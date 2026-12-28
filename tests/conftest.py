@@ -8,10 +8,13 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -19,6 +22,8 @@ import numpy as np
 import pytest
 
 from wader.cache import chiwawa_dir, dhsvm_executable, lawler_dir
+from wader.core import Severity
+from wader.models import dhsvm
 from wader.models.dhsvm.config import DhsvmConfig
 
 REPO = Path(__file__).resolve().parents[1]
@@ -185,6 +190,7 @@ SOIL_DEPTH = 1.5  # m, everywhere (also outside the basin mask)
 ROOT_DEPTH = 0.75  # m, total of vegetation class 1, the only class on the map
 STAMP = "10.01.1970.00.00.00"  # Model Start, as in state file names
 STATE_SETS = {"Interception": 5, "Snow": 8, "Soil": 10}  # 2 canopy layers, 3 soil layers
+FIELD_CAPACITY = 0.21  # what the soil holds at the start, in every layer
 START, STEP = datetime(1970, 10, 1), 3  # Model Start and Time Step, h
 STATIONS = {"Ridge": (2, 2), "Valley": (8, 6), "Mouth": (14, 8)}  # name: (row, col)
 POINTS = {  # the same places as names of gridded forcing files, in UTM zone 10
@@ -317,6 +323,13 @@ def open_the_canopy(root: Path, diameter: float = 20.0) -> None:
     (root / "INPUT.synthetic").write_text(changed(GAPS, (root / "INPUT.synthetic").read_text()))
 
 
+def write_state(root: Path, kind: str, sets: Sequence, folder: str = "state") -> None:
+    """A state file of the synthetic case under ``root``. Each data set is one number for all
+    cells, or an array."""
+    cells = np.stack([np.broadcast_to(np.asarray(v, dtype="<f4"), (NROWS, NCOLS)) for v in sets])
+    cells.tofile(root / folder / f"{kind}.State.{STAMP}.bin")
+
+
 def make_synthetic_case(root: Path, down: dict | None = None, order: dict | None = None,
                         outlet_text: str = "0") -> Path:
     """Write the synthetic case under ``root`` and return its INPUT path.
@@ -335,8 +348,7 @@ def make_synthetic_case(root: Path, down: dict | None = None, order: dict | None
     (root / "output").mkdir(exist_ok=True)
     (root / "state").mkdir(exist_ok=True)
     for kind, sets in STATE_SETS.items():
-        np.zeros((sets, NROWS, NCOLS), dtype="<f4").tofile(
-            root / "state" / f"{kind}.State.{STAMP}.bin")
+        write_state(root, kind, [FIELD_CAPACITY] * 4 + [0] * 6 if kind == "Soil" else [0] * sets)
     (root / "state" / f"Channel.State.{STAMP}").write_text(
         "".join(f"{sid:12d} {0.0:12g}\n" for sid in sorted(SEGMENTS)))
     for name in STATIONS:
@@ -361,8 +373,20 @@ def synthetic(tmp_path: Path) -> tuple[Path, Path]:
     return make_synthetic_case(tmp_path), tmp_path
 
 
+def lay_snow(root: Path) -> None:
+    """Start the synthetic case under ``root`` with 0.1 m of water in the snow, as DHSVM writes a
+    state five steps after a snowfall."""
+    write_state(root, "Snow", [1, 5, 0.1, 0, -1, 0.001, -2, 0])
+
+
+def wet_the_canopy(root: Path) -> None:
+    """Start the synthetic case under ``root`` with some rain and snow on the trees."""
+    write_state(root, "Interception", [2e-4, 1e-4, 1e-3, 0, 5e-4])
+
+
 # what the synthetic case has to have for some of the mutations
-PREPARE = {"stray-forcing-file": grid_the_forcing, "gap-wider-than-its-cell": open_the_canopy}
+PREPARE = {"stray-forcing-file": grid_the_forcing, "gap-wider-than-its-cell": open_the_canopy,
+           "snow-state-in-kelvin": lay_snow, "canopy-state-in-mm": wet_the_canopy}
 
 
 # ------------------------------------------------------- reference data
@@ -415,3 +439,51 @@ def dhsvm_bin() -> Path:
     if exe is None or not exe.is_file():
         _missing("a DHSVM executable (scripts/build_dhsvm.sh or WADER_DHSVM)")
     return exe
+
+
+# ------------------------------------------------- DHSVM on the synthetic case
+@dataclass
+class Got:
+    status: int
+    log: str
+    files: dict[str, bytes]
+    report: object  # of wader, on the same INPUT
+
+    @property
+    def ended(self) -> bool:
+        return self.status == 0 and "END OF MODEL RUN" in self.log
+
+    def found(self, rule: str) -> list:
+        [result] = [r for r in self.report.results if r.rule.id == f"DHSVM-{rule}"]
+        return [f for f in result.findings if f.severity > Severity.INFO]
+
+    @property
+    def errors(self) -> list:
+        return [f for r in self.report.results for f in r.findings if f.severity == Severity.ERROR]
+
+    def balance(self, key: str) -> float:
+        """A number of Mass.Final.Balance, mm."""
+        text = self.files["Mass.Final.Balance"].decode()
+        return float(re.search(rf"{re.escape(key)} ?\.+\s+(\S+)", text)[1])
+
+
+@pytest.fixture
+def quick(dhsvm_bin, short_tmp) -> Callable[..., Got]:
+    """Run DHSVM and wader on the synthetic case with another INPUT."""
+    count = iter(range(10**6))
+
+    def run(text: str = INPUT_TEMPLATE, prepare: Callable[[Path], None] | None = None) -> Got:
+        work = short_tmp / str(next(count))
+        path = make_synthetic_case(work)
+        path.write_bytes(text.encode("latin-1"))
+        if prepare:
+            prepare(work)
+        report = dhsvm.check(path, work)
+        got = subprocess.run([str(dhsvm_bin), path.name], cwd=work, capture_output=True,
+                             timeout=120)
+        out = work / "output"
+        files = {p.name: p.read_bytes() for p in sorted(out.iterdir()) if p.is_file()}
+        shutil.rmtree(work)
+        return Got(got.returncode, (got.stdout + got.stderr).decode("latin-1"), files, report)
+
+    return run
