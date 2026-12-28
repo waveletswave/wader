@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections import Counter
+
 import numpy as np
 import pytest
 from conftest import GRIDDED_ONLY, NCOLS, NROWS, STAMP, grid_the_forcing
@@ -15,6 +17,14 @@ from wader.models.dhsvm.mutate import MUTATIONS, MutationError, mutate_case, rou
 # operators that only rewire links: DHSVM must still read and route the result
 TOPOLOGY = ("reverse-network", "jump", "force-wire", "cut-main-stem", "negative-outlet")
 SYNTHETIC_PARAMS = {"force-wire": {"count": 2}}
+# operators that take, move or add entries of the INPUT, with those that are new in it
+EDITED = {
+    "misspelt-entry": ["Fresh Snow Albeto"],
+    "entry-in-wrong-section": ["Fresh Snow Albedo"],
+    "state-off-the-steps": ["Number of Model States", "State Date 1"],
+    "map-that-stays-empty": ["Map Date 1 1", "Map Layer 1", "Map Variable 1",
+                             "Number of Map Variables", "Number of Maps 1"],
+}
 
 
 def test_routing_orders():
@@ -53,7 +63,8 @@ def test_a_mutant_differs_only_in_what_it_names(synthetic, short_tmp, name):
         grid_the_forcing(work)
     case = DhsvmCase(path, work)
     new_input, m = mutate_case(case, name, short_tmp / "mut", SYNTHETIC_PARAMS.get(name))
-    assert (m.files or m.values) and m.changes and m.info.dhsvm
+    assert (m.files or m.values or m.edits) and m.changes and m.info.dhsvm
+    assert bool(m.edits) == (name in EDITED)
     mutant = DhsvmCase(new_input, work)
     for section, key in m.files:
         assert mutant.path(section, key).read_bytes() != case.path(section, key).read_bytes()
@@ -62,6 +73,11 @@ def test_a_mutant_differs_only_in_what_it_names(synthetic, short_tmp, name):
     # the new INPUT differs from the original only in the entries the mutant names
     old_lines = case.config.text.splitlines()
     new_lines = DhsvmConfig.read(new_input).text.splitlines()
+    if name in EDITED:
+        gone, new = Counter(old_lines) - Counter(new_lines), Counter(new_lines) - Counter(old_lines)
+        assert sorted(line.split("=")[0].strip() for line in new) == EDITED[name]
+        assert len(gone) <= 1
+        return
     changed = [b for a, b in zip(old_lines, new_lines, strict=True) if a != b]
     assert sorted(line.split("=")[0].strip() for line in changed) == sorted(
         key for _, key in [*m.files, *m.values])
