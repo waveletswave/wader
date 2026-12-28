@@ -148,4 +148,4 @@ def test_mutations_are_caught(work, short_tmp, mutation, level, counter):
 def test_other_formats_are_not_supported_yet(work):
     set_input(work, ("Format               = BIN", "Format               = NETCDF"))
     res = check(work)
-    assert res.outcome == Outcome.ERROR and "NETCDF" in res.summary
+    assert res.outcome == Outcome.ERROR and "map format NETCDF is not supported" in res.summary

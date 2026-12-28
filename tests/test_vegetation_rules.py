@@ -310,7 +310,7 @@ def test_a_leaf_area_that_starts_in_october(work):
     edit(work, {"Overstory Monthly LAI 1": months(*lai[9:], *lai[:9])})
     (f,) = check(work, "VEG-002").findings
     assert (f.severity, f.level) == (WARNING, "L2") and f.where["classes"] == [1]
-    assert "is highest around late October, at latitude 45. DHSVM reads the 12" in f.message
+    assert "is highest around late October, at latitude 45.16. DHSVM reads the 12" in f.message
     # the same list is right on the other side of the equator only half a year away
     for latitude, outcome in (("-45", Outcome.PASS), ("29.9", Outcome.PASS), ("", Outcome.PASS),
                               ("30.1", Outcome.FAIL)):
@@ -593,7 +593,8 @@ def test_canopy_and_reference_height(work, height, reference, level, words):
 def test_the_reference_height_must_be_a_number(work):
     edit(work, {"Reference Height": "40 m"}, section="CONSTANTS")
     res = check(work, "VEG-006")
-    assert res.outcome == Outcome.ERROR and "'40 m' is not a number" in res.summary
+    assert res.outcome == Outcome.SKIP
+    assert "Reference Height is not a number (see DHSVM-CFG-005)" in res.summary
 
 
 # ---------------------------------------------------------------- mutations
