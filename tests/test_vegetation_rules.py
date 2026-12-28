@@ -1,6 +1,6 @@
 """VEG rules on the synthetic case: the vegetation table (VEG-001), the leaf area (VEG-002)
-and the roots (VEG-003) in it, glacier classes (VEG-004), impervious area (VEG-005) and the
-wind profile (VEG-006)."""
+and the roots (VEG-003) in it, glacier classes (VEG-004), impervious area (VEG-005), the wind
+profile (VEG-006) and canopy gaps (VEG-007)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,15 @@ import re
 
 import numpy as np
 import pytest
-from conftest import CELL, NCOLS, NROWS, make_synthetic_case, synthetic_mask
+from conftest import (
+    CELL,
+    NCOLS,
+    NROWS,
+    PREPARE,
+    make_synthetic_case,
+    open_the_canopy,
+    synthetic_mask,
+)
 
 from wader.core import Outcome, Severity
 from wader.models import dhsvm
@@ -20,7 +28,7 @@ from wader.models.dhsvm.rules.vegetation import _peak, _when
 BASIN = int(synthetic_mask().sum())
 VEG_MUTATIONS = ("cover-in-percent", "vpd-in-kpa", "leafless-overstory", "lai-from-october",
                  "cumulative-root-fractions", "glacier-class", "impervious-without-file",
-                 "canopy-height-cm")
+                 "canopy-height-cm", "gap-wider-than-its-cell")
 ROUTING = "Impervious Surface Routing File"
 ERROR, WARNING, INFO = Severity.ERROR, Severity.WARNING, Severity.INFO
 
@@ -598,8 +606,67 @@ def test_the_reference_height_must_be_a_number(work):
 
 
 # ---------------------------------------------------------------- mutations
+# ----------------------------------------------------------------- VEG-007
+def test_a_setup_without_canopy_gaps(work):
+    res = check(work, "VEG-007")
+    assert res.outcome == Outcome.PASS and res.summary.startswith("the setup has no canopy gaps")
+
+
+@pytest.mark.parametrize("diameter", [2, 20, 33.85])  # 33.8514 m have the area of a cell
+def test_canopy_gaps_that_fit(work, diameter):
+    open_the_canopy(work, diameter)
+    res = check(work, "VEG-007")
+    assert res.outcome == Outcome.PASS and not res.findings
+    assert res.summary == (f"12 of {BASIN} basin cells have a canopy gap, of {diameter:g} m; 33.85 "
+                           "m fit into a cell")
+    assert {r.outcome for r in dhsvm.check(work / "INPUT.synthetic", work).results} == {
+        Outcome.PASS}  # and the case is a clean one for every other rule
+
+
+@pytest.mark.parametrize(("diameter", "severity", "level", "words"), [
+    (33.86, ERROR, "L1", "are larger than their cell: 33.86 m in diameter, where 33.85 m have the "
+                         "area of a cell of 30 m. DHSVM crashes in its first time step"),
+    (np.inf, ERROR, "L1", "are larger than their cell: inf m"),
+    (1, WARNING, "L2", "have a diameter of 1 m. DHSVM wants metres: a map with 1 where there is a "
+                       "gap has next to no effect; first at row 4, column 1"),
+])
+def test_canopy_gaps_that_do_not_fit(work, diameter, severity, level, words):
+    open_the_canopy(work, diameter)
+    [f] = check(work, "VEG-007").findings
+    assert (f.severity, f.level) == (severity, level)
+    assert f.message.startswith("12 of 12 canopy gaps ") and words in f.message
+    assert f.values["n_cells"] == 12 and f.where["cells"][0] == [4, 1]
+
+
+def test_what_is_no_canopy_gap(work):
+    """Numbers that are not above 0, cells outside the basin and cells without an overstory."""
+    open_the_canopy(work)
+    path = work / "input" / "gap.bin"
+    gaps = np.fromfile(path, "<f4").reshape(NROWS, NCOLS)
+    gaps[4, 1:4] = 0, -9999, np.nan
+    gaps[synthetic_mask() == 0] = 100
+    gaps.tofile(path)
+    res = check(work, "VEG-007")
+    assert not res.findings and res.metrics["cells_with_a_gap"] == 9
+    classes = np.ones((NROWS, NCOLS), dtype="u1")
+    classes[5, 1:4] = 2  # grass
+    write_veg_map(work, classes)
+    res = check(work, "VEG-007")
+    [f] = res.findings
+    assert res.outcome == Outcome.PASS and f.severity == INFO
+    assert f.message.startswith("3 of 9 canopy gaps lie in cells whose vegetation has no overstory")
+    assert res.metrics["cells_with_a_gap"] == 6
+    gaps[:] = 0
+    gaps.tofile(path)
+    assert check(work, "VEG-007").summary == "no basin cell has a canopy gap"
+    path.write_bytes(path.read_bytes()[:100])  # DHSVM-MAP-001 has this
+    res = check(work, "VEG-007")
+    assert res.outcome == Outcome.SKIP and "DHSVM-MAP-001" in res.summary
+
+
 @pytest.mark.parametrize("name", VEG_MUTATIONS)
 def test_vegetation_mutations_are_caught_by_their_rule_only(work, tmp_path, name):
+    PREPARE.get(name, lambda work: None)(work)
     case = DhsvmCase(work / "INPUT.synthetic", work)
     mutated, m = mutate_case(case, name, tmp_path / "mut")
     res = {r.rule.id: r for r in dhsvm.check(mutated, work).results}
@@ -629,6 +696,11 @@ def test_what_the_vegetation_mutations_write(work, tmp_path):
     assert entries("glacier-class") == {"Vegetation Description 1": "Glacier"}
     assert entries("impervious-without-file", {"fraction": 0.3}) == {"Impervious Fraction 1": "0.3"}
     assert entries("canopy-height-cm") == {"Height 1": "2000 50", "Height 2": "50"}
+    open_the_canopy(work)
+    case = DhsvmCase(work / "INPUT.synthetic", work)
+    mutated, m = mutate_case(case, "gap-wider-than-its-cell", tmp_path / "mut", {"cells": 1.5})
+    gaps = np.fromfile(DhsvmCase(mutated, work).path("VEGETATION", "Canopy Gap Map File"), "<f4")
+    assert sorted(set(gaps.tolist())) == [0, 45] and m.changes == ["12 canopy gaps: diameter 45 m"]
 
 
 def test_vegetation_mutations_need_something_to_change(work, tmp_path):
@@ -637,6 +709,7 @@ def test_vegetation_mutations_need_something_to_change(work, tmp_path):
             mutate_case(DhsvmCase(work / "INPUT.synthetic", work), name, tmp_path / "x", params)
 
     fails("impervious-without-file", "not above 0", {"fraction": 0})
+    fails("gap-wider-than-its-cell", "the setup has no canopy gaps")
     edit(work, {"Overstory Monthly LAI 1": months(5), "Understory Monthly LAI 1": months(3),
                 "Understory Monthly LAI 2": months(3)})
     fails("lai-from-october", "no class changes over the year")
@@ -649,5 +722,5 @@ def test_vegetation_mutations_need_something_to_change(work, tmp_path):
 
 def test_every_vegetation_rule_has_a_mutation():
     targets = {t for name in VEG_MUTATIONS for t in MUTATIONS[name][0].targets}
-    assert targets == {f"DHSVM-VEG-00{k}" for k in range(1, 7)}
+    assert targets == {f"DHSVM-VEG-00{k}" for k in range(1, 8)}
     assert CELL == 30.0  # the grid the routing records are written for
