@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 import os
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 
 import numpy as np
 
@@ -41,6 +41,7 @@ from wader.models.dhsvm.forcing import (
     Station,
     show,
 )
+from wader.models.dhsvm.maps import constant_in_basin
 
 MODEL = "dhsvm"
 SRC = "DHSVM-PNNL@e6f333d "
@@ -483,8 +484,8 @@ MET_002 = RuleInfo(
 
 
 def _span(numbers: list[float]) -> str:
-    low, high = (f"{v:,.0f}" if abs(v) >= 1000 else f"{v:.4g}" for v in (min(numbers),
-                                                                        max(numbers)))
+    low, high = (f"{v:,.0f}" if abs(v) >= 1000 else f"{v:.4g}"  # + 0.0: no "-0"
+                 for v in (min(numbers) + 0.0, max(numbers) + 0.0))
     return low if low == high else f"{low} to {high}"
 
 
@@ -674,14 +675,17 @@ MET_003 = RuleInfo(
     rationale=(
         "DHSVM moves the temperature of a station to the elevation of each cell with "
         "`Temperature Lapse Rate`, in degC per metre and negative where it gets colder with "
-        "height, and multiplies its precipitation by 1 plus `Precipitation Lapse Rate` times "
-        "the difference in elevation, with the rate as a share per metre. A number in "
+        "height, and computes the air pressure with the same rate. It multiplies the "
+        "precipitation of a station by 1 plus `Precipitation Lapse Rate` times the difference in "
+        "elevation, with the rate as a share per metre. A number in "
         "`Precipitation Multiplier Map` does the same with the height above the lowest cell, so "
         "0 and not 1 leaves the precipitation as it is. DHSVM then divides precipitation into "
-        "snow at or below `Rain Threshold` and rain at or above `Snow Threshold`, in degC. It "
-        "tests none of them. A lapse rate without its sign, a station elevation of 0 or in feet "
-        "and thresholds in another unit give other weather in every cell and no message (L1). A "
-        "lapse rate per kilometre takes the temperature beyond DHSVM's table and stops it (L0)."
+        "snow at or below `Rain Threshold` and rain at or above `Snow Threshold`, in degC. These "
+        "three can be maps, and then count cell by cell. DHSVM tests none of the numbers. A lapse "
+        "rate without its sign, a station elevation of 0 or in feet, thresholds in another unit "
+        "and -9999 in the DEM or in another map give other weather and no message (L1). A lapse "
+        "rate per kilometre takes the temperature beyond DHSVM's table and stops it, and so does "
+        "nan in the DEM (L0)."
     ),
     evidence=(
         Evidence(
@@ -694,11 +698,42 @@ MET_003 = RuleInfo(
                   "InitInterpolationWeights.c:36-38",
         ),
         Evidence(
+            "With nan in one basin cell of the DEM DHSVM stops at its first time step, exit status "
+            "47, 'Table index out of bounds', which names no map. With -9999 in one of the 55,046 "
+            "cells of Chiwawa it runs five days with exit status 0 and the same warnings. The air "
+            "over that cell is 72 degC warmer, and the outlet does not show it.",
+            Status.VERIFIED_EXPERIMENT,
+            RUNS + "test_dhsvm_runs_the_mutant[nodata-in-dem]; "
+            "tests/test_dhsvm_input.py::test_a_basin_cell_without_an_elevation (2026-12-27)",
+        ),
+        Evidence(
+            "MakeLocalMetData computes the air pressure of a cell from its elevation z and the "
+            "temperature lapse rate, as 101,300 Pa x ((288 - rate x z) / 288)^(9.8067 / (287 x "
+            "rate)), or as 101,300 Pa for a rate of 0. In PNNL's Lawler case, where no cell lies "
+            "above its station, a rate of 0 gives the opening 5% less snow water at 1,000 m. With "
+            "a rate above 0.288 the pressure there is NaN: DHSVM stops with exit status 47 or ends "
+            "with NaN in its output.",
+            Status.VERIFIED_EXPERIMENT,
+            SRC + "MakeLocalMetData.c:158-169; "
+            "tests/test_lawler.py::test_the_lapse_rate_makes_the_air_pressure_too (2026-12-27)",
+        ),
+        Evidence(
             "MakeLocalMetData calls precipitation snow if it is colder than Snow Threshold and "
             "not warmer than Rain Threshold, and shares it between the two. With the two "
             "swapped the lower one alone divides snow from rain.",
             Status.VERIFIED_SOURCE,
             SRC + "MakeLocalMetData.c:285-298",
+        ),
+        Evidence(
+            "Text that is not a number is the name of a map. PNNL's Lawler case has its Snow "
+            "Threshold as one. With -9999 or nan in it DHSVM runs to the end with exit status 0 "
+            "and the same warnings, and the winter has no snow. With a Rain Threshold of -9999 "
+            "the snow water reaches 124 instead of 142 mm. Only the cells that have such a number "
+            "change.",
+            Status.VERIFIED_EXPERIMENT,
+            SRC + "InitConstants.c:618-649; InitParameterMaps.c:43-135; "
+            "tests/test_lawler.py::test_a_threshold_that_is_a_map, "
+            "tests/test_dhsvm_input.py::test_a_threshold_map_counts_in_each_cell (2026-12-27)",
         ),
         Evidence(
             "Chiwawa with a lapse rate of +0.0065 instead of -0.0065 runs to the end with exit "
@@ -718,6 +753,15 @@ MET_003 = RuleInfo(
             + "test_a_precipitation_multiplier_of_1 (2026-12-27)",
         ),
         Evidence(
+            "-9999 is DHSVM's own mark for a multiplier that is a map. It stops with exit status "
+            "88, 'No valid input of precipitation multiplier', at any number that is not above it, "
+            "nan included. In a map -9999 leaves its cell without precipitation.",
+            Status.VERIFIED_EXPERIMENT,
+            SRC + "InitConstants.c:737-741; InitMetMaps.c:461-486; settings.h:100; "
+            "tests/test_dhsvm_input.py::test_a_multiplier_that_dhsvm_takes_for_none, "
+            "::test_a_multiplier_map_counts_in_each_cell (2026-12-27)",
+        ),
+        Evidence(
             "The 13 stations at elevation 0 instead of 739 to 2,120 m give the outlet -22.2% / "
             "-30.7% over a year. Their elevations in feet make it so warm that the flow from "
             "November to March is 20 times as large. Thresholds in kelvin, with which all "
@@ -728,7 +772,7 @@ MET_003 = RuleInfo(
             BY_HAND,
         ),
     ),
-    mutations=("lapse-rate-sign",),
+    mutations=("lapse-rate-sign", "nodata-in-dem"),
     params={"steepest_lapse_rate": -0.012, "max_rain_factor": 5.0,
             "max_elevation_offset_m": 300.0, "max_elevation_difference_m": 1000.0},
 )
@@ -738,20 +782,32 @@ TABLE = "'Table index out of bounds', exit 47, or 'Root not bracketed', exit 34"
 # temperature of a snow surface from 50 degC below the old one (SnowMelt.c:232, constants.h:24).
 IN_TABLE = (-250.0, 300.0)
 FAR = 100.0  # degC; from here on a surface can leave the table although the air does not
+SEA_LEVEL_K = 288.0  # DHSVM's temperature at sea level, for the air pressure
+LAND_M = (-500.0, 9000.0)  # elevations on land
 
 
 @register(MODEL, MET_003)
 def check_met_003(case: DhsvmCase, params: dict) -> CheckOutput:
     f = case.forcing
     used = f.require_used()
-    findings = [] if f.gridded else _elevations(case, used, params)
+    if not case.mask.any():
+        raise NotApplicable("the mask has no basin cell (see DHSVM-CFG-005)")
+    land = _on_land(case.dem)
+    cells = case.mask & land
     metrics: dict[str, object] = {}
+    findings = _no_elevation(case, case.mask & ~land)
+    if not cells.any():
+        return CheckOutput("no basin cell has an elevation such as there is on land", findings)
+    wrong = [] if f.gridded else _elevations(case, used, land, params)
+    findings += wrong
     height = np.array([s.elevation for s in used])
-    if findings:  # judge the entries below without the wrong elevations
-        ground = float(case.dem[case.mask].mean())
-        height = np.array([case.dem[s.row, s.col] if f.on_grid(s) else ground for s in used])
-    rise = _above_station(case, used, height)
-    summary = [f"cells lie {rise.min():,.0f} to {rise.max():,.0f} m above their nearest station"]
+    if wrong or f.gridded:  # judge the entries below without wrong elevations
+        usual = float(case.dem[cells].mean())
+        height = np.array([case.dem[s.row, s.col] if f.on_grid(s) and land[s.row, s.col] else usual
+                           for s in used])
+    rise = _above_station(case, used, height, cells)
+    summary = [f"cells lie {_span([round(float(z)) for z in (rise.min(), rise.max())])} m above "
+               "their nearest station"]
     air = f.warmth
     for what, check in (("Temperature", _temperature), ("Precipitation", _precipitation)):
         if case.option(f"{what} lapse rate")[:8] != "CONSTANT":
@@ -763,18 +819,46 @@ def check_met_003(case: DhsvmCase, params: dict) -> CheckOutput:
                 MET_003.id, Severity.ERROR, f"[CONSTANTS] {what} Lapse Rate = {text!r} is not a "
                 f"number; {EXIT_51}", where={"entry": f"{what} Lapse Rate"}, level="L0"))
             continue
-        found, said = check(rate, rise, params, air)
+        found, said = check(rate, rise, params, air, float(case.dem[cells].max()))
         findings += found
         summary.append(said)
         metrics[f"{what.lower()}_lapse_rate"] = rate
-    found, said = _multiplier(case, params)
+    found, said = _multiplier(case, cells, params)
     findings += found + _thresholds(case)
     return CheckOutput("; ".join([*summary, *said]), findings, metrics)
 
 
-def _above_station(case: DhsvmCase, used: list[Station], height: np.ndarray) -> np.ndarray:
+def _on_land(z: np.ndarray) -> np.ndarray:
+    """Whether elevations are such as there are on land; nan is not."""
+    with np.errstate(invalid="ignore"):
+        return (z >= LAND_M[0]) & (z <= LAND_M[1])
+
+
+def _no_elevation(case: DhsvmCase, cells: np.ndarray) -> list[Finding]:
+    """Marks for missing data, or other numbers that are no elevation, in basin cells."""
+    if not cells.any():
+        return []
+    places, z = np.argwhere(cells), case.dem[cells]
+    broken = z[~np.isfinite(z)]
+    worst = float(broken[0] if broken.size else z[np.abs(z).argmax()])
+    if broken.size:
+        does = f"DHSVM gets no temperature for them, and stops in its first time step ({TABLE})"
+    else:
+        does = ("DHSVM takes it as it is, and moves the temperature of the stations to that height"
+                + ("; the water of the cells around runs there" if worst < 0 else ""))
+    return [Finding(
+        MET_003.id, Severity.ERROR,
+        f"{len(places)} of {_count(int(case.mask.sum()), 'basin cell')} "
+        f"{'has' if len(places) == 1 else 'have'} no elevation: the DEM holds {worst:,.6g} there, "
+        f"first at row {places[0][0]}, column {places[0][1]}. {does}",
+        where={"entry": "DEM File", "cells": places[:CAP].tolist()},
+        values={"n_cells": len(places), "elevation_m": worst}, level="L0" if broken.size else "L1")]
+
+
+def _above_station(case: DhsvmCase, used: list[Station], height: np.ndarray,
+                   basin: np.ndarray) -> np.ndarray:
     """How far basin cells lie above their nearest station, whose elevation is in ``height``."""
-    cells = np.argwhere(case.mask)
+    cells = np.argwhere(basin)
     cells = cells[:: max(1, len(cells) * len(used) // _PAIRS)]
     places = np.array([(s.row, s.col) for s in used], dtype=np.float32)
     nearest = np.concatenate([
@@ -783,18 +867,19 @@ def _above_station(case: DhsvmCase, used: list[Station], height: np.ndarray) -> 
     return case.dem[cells[:, 0], cells[:, 1]] - height[nearest]
 
 
-def _elevations(case: DhsvmCase, used: list[Station], params: dict) -> list[Finding]:
-    """Listed stations against the DEM in their cells."""
-    here = [s for s in used if case.forcing.on_grid(s)]
+def _elevations(case: DhsvmCase, used: list[Station], land: np.ndarray,
+                params: dict) -> list[Finding]:
+    """Listed stations against the DEM in their cells, where it has an elevation."""
+    here = [s for s in used if case.forcing.on_grid(s) and land[s.row, s.col]]
     ground = np.array([case.dem[s.row, s.col] for s in here])
     listed = np.array([s.elevation for s in here])
-    wrong = [s for s in used if not -500 <= s.elevation <= 9000]
+    wrong = [s for s in used if not LAND_M[0] <= s.elevation <= LAND_M[1]]
     if wrong:
         z = max((s.elevation for s in wrong), key=lambda z: abs(z) if z == z else math.inf)
         rate = c_float(case.config.get("CONSTANTS", "Temperature Lapse Rate", "") or "") or 0.0
         stops = case.option("Temperature lapse rate")[:8] == "CONSTANT" and (
             not math.isfinite(z) or _leaves_table(case.forcing.warmth,
-                                                  rate * (case.dem[case.mask] - z)))
+                                                  rate * (case.dem[case.mask & land] - z)))
         return [Finding(
             MET_003.id, Severity.ERROR,
             f"{_named(wrong, len(used))}: an elevation of {z:,.6g} m, which no place on land has. "
@@ -832,8 +917,8 @@ def _leaves_table(air: tuple[float, float], change: np.ndarray) -> bool:
     return not (IN_TABLE[0] < low and high < IN_TABLE[1])
 
 
-def _temperature(rate: float, rise: np.ndarray, params: dict,
-                 air: tuple[float, float]) -> tuple[list[Finding], str]:
+def _temperature(rate: float, rise: np.ndarray, params: dict, air: tuple[float, float],
+                 top: float) -> tuple[list[Finding], str]:
     where = {"entry": "Temperature Lapse Rate"}
     if not math.isfinite(rate):
         return [Finding(
@@ -850,6 +935,9 @@ def _temperature(rate: float, rise: np.ndarray, params: dict,
             f"{change:,.0f} degC between a station and a cell; dry air has -0.0098. DHSVM wants "
             "degC per metre, not per kilometre" + (
                 f", and stops where the result leaves its table ({TABLE})" if stops else
+                f". The air pressure of a cell, which DHSVM computes with the same number, is NaN "
+                f"at {top:,.0f} m. It stops ({TABLE}), or ends with NaN in its output"
+                if rate * top >= SEA_LEVEL_K else
                 f". It takes the number without a message{_beyond_table(change)}"),
             where=where, values={"rate": rate}, level="L0" if stops else "L1")], said
     if rate > 0:
@@ -858,23 +946,38 @@ def _temperature(rate: float, rise: np.ndarray, params: dict,
             f"Temperature Lapse Rate = {rate:g}: it gets warmer with height, by up to "
             f"{change:.1f} degC between a station and a cell. A rate for air that gets colder "
             "with height is negative", where=where, values={"rate": rate}, level="L2")], said
+    if rate == 0 and (more := (1 - 0.0065 * top / SEA_LEVEL_K) ** -5.26 - 1) > 0.05:
+        return [Finding(
+            MET_003.id, Severity.INFO,
+            "Temperature Lapse Rate = 0: DHSVM also computes the air pressure of each cell with "
+            f"this number, and takes that of sea level now. At {top:,.0f} m, the highest basin "
+            f"cell, that is {more:.0%} too much", where=where, level="L2")], said
     return [], said
 
 
-def _precipitation(rate: float, rise: np.ndarray, params: dict,
-                   air: tuple[float, float]) -> tuple[list[Finding], str]:
+def _precipitation(rate: float, rise: np.ndarray, params: dict, air: tuple[float, float],
+                   top: float) -> tuple[list[Finding], str]:
     return _factor("Precipitation Lapse Rate", rate, rise, params,
                    "DHSVM wants the share by which precipitation grows for each metre")
 
 
-def _multiplier(case: DhsvmCase, params: dict) -> tuple[list[Finding], list[str]]:
-    """Precipitation Multiplier Map, where it is a number: DHSVM takes other text for the name
-    of a map, and none for 0 (InitConstants.c:730-742)."""
+def _multiplier(case: DhsvmCase, cells: np.ndarray,
+                params: dict) -> tuple[list[Finding], list[str]]:
+    """Precipitation Multiplier Map, a number or a map; none is 0 (InitConstants.c:730-742)."""
     key = "Precipitation Multiplier Map"
-    rate = c_float(case.config.get("CONSTANTS", key, "") or "")
-    if not rate:
+    rate = constant_in_basin(case, key)
+    if rate is None or not rate.any():
         return [], []
-    height = case.dem[case.mask]
+    is_map = c_float(case.config.get("CONSTANTS", key) or "") is None
+    if not is_map and not rate[0] > -9999:  # InitMetMaps.c:461-486; settings.h:100
+        return [Finding(
+            MET_003.id, Severity.ERROR,
+            f"{key} = {rate[0]:g}: DHSVM takes a number that is not above -9999 for none and stops "
+            "('No valid input of precipitation multiplier', exit 88). It is 0 for no change",
+            where={"entry": key}, level="L0")], []
+    if is_map:
+        rate = rate[cells[case.mask]]
+    height = case.dem[cells]
     if case.option("Precipitation lapse rate")[:3] == "MAP":  # MakeLocalMetData.c:237-239
         above = np.array([1 - height.min()])
     else:
@@ -885,58 +988,80 @@ def _multiplier(case: DhsvmCase, params: dict) -> tuple[list[Finding], list[str]
     return findings, [said]
 
 
-def _factor(key: str, rate: float, metres: np.ndarray, params: dict,
+def _factor(key: str, rate: float | np.ndarray, metres: np.ndarray, params: dict,
             unit: str) -> tuple[list[Finding], str]:
-    """Whether 1 + ``rate`` times ``metres`` can be a factor for precipitation."""
-    if not math.isfinite(rate):
+    """Whether 1 + ``rate`` times ``metres`` can be a factor for precipitation. The rate is one
+    number or an array with that of each cell."""
+    rates = np.asarray(rate, dtype=float)
+    low, high = float(rates.min()), float(rates.max())
+    span = f"{low:g} to {high:g}" if low < high else f"{high:g}"
+    entry = f"{key}, a map with {span} in the basin," if rates.size > 1 else f"{key} = {span}"
+    where = {"entry": key}
+    if not np.isfinite(rates).all():
         return [Finding(
-            MET_003.id, Severity.ERROR, f"{key} = {rate:g} is not finite, and so is the "
-            "precipitation of the cells", where={"entry": key}, level="L1")], f"{key} = {rate:g}"
-    factor = 1 + rate * metres
-    low, high = float(factor.min()), float(factor.max())
-    said = f"{rate:g} per metre multiplies precipitation by {_span([max(low, 0), max(high, 0)])}"
-    if high > params["max_rain_factor"]:
+            MET_003.id, Severity.ERROR, f"{entry} is not finite, and so is the "
+            "precipitation of the cells", where=where, level="L1")], entry.rstrip(",")
+    factor = 1 + rates * metres
+    least, most = float(factor.min()), float(factor.max())
+    said = f"{span} per metre multiplies precipitation by {_span([max(least, 0), max(most, 0)])}"
+    if most > params["max_rain_factor"]:
         return [Finding(
             MET_003.id, Severity.ERROR,
-            f"{key} = {rate:g} multiplies precipitation by up to {high:,.4g} in a basin cell. "
-            f"{unit}", where={"entry": key}, values={"factor": high}, level="L1")], said
+            f"{entry} multiplies precipitation by up to {most:,.4g} in a basin cell. "
+            f"{unit}", where=where, values={"factor": most}, level="L1")], said
     dry = float((factor <= 0).mean())
     if dry:
         return [Finding(
             MET_003.id, Severity.ERROR,
-            f"{key} = {rate:g} leaves {dry:.1%} of the basin without any precipitation: DHSVM "
-            f"sets a result below 0 to 0. {unit}", where={"entry": key}, values={"share": dry},
+            f"{entry} leaves {dry:.1%} of the basin without any precipitation: DHSVM "
+            f"sets a result below 0 to 0. {unit}", where=where, values={"share": dry},
             level="L1")], said
     return [], said
 
 
 def _thresholds(case: DhsvmCase) -> list[Finding]:
-    """Rain Threshold and Snow Threshold, where they are numbers: DHSVM takes other text for
-    the name of a map (InitConstants.c:618-649)."""
-    rain, snow = (c_float(case.config.get("CONSTANTS", f"{k} Threshold", "") or "")
-                  for k in ("Rain", "Snow"))
+    """Rain Threshold and Snow Threshold, as numbers or as maps (InitConstants.c:618-649). Of the
+    problems in the cells of the basin the first in this list counts."""
+    keys = ("Rain Threshold", "Snow Threshold")
+    rain, snow = (constant_in_basin(case, key) for key in keys)
     if rain is None or snow is None or case.flag("Precipitation Separation"):
         return []
-    where = {"entry": "Snow Threshold"}
-    both = f"Rain Threshold = {rain:g}, Snow Threshold = {snow:g}"
-    if not math.isfinite(rain) or not math.isfinite(snow):
+    rain, snow = np.broadcast_arrays(rain, snow)
+    maps = any(c_float(case.config.get("CONSTANTS", key) or "") is None for key in keys)
+
+    def finding(bad: np.ndarray, key: str, does: Callable[[float, float], str],
+                severity: Severity = Severity.ERROR) -> list[Finding]:
+        r, s, n = float(rain[bad][0]), float(snow[bad][0]), int(bad.sum())
+        here = f"in {n} of {_count(len(bad), 'basin cell')}, " if maps else ""
         return [Finding(
-            MET_003.id, Severity.ERROR, f"{both}: DHSVM takes them, but no temperature can be "
-            "compared with a number that is not finite", where=where, level="L1")]
-    if not -10 <= snow <= 10:
-        return [Finding(
-            MET_003.id, Severity.ERROR,
-            f"{both}: DHSVM wants degC. " + (
-                f"All precipitation below {snow:g} degC becomes snow" if snow > 0 else
-                f"Precipitation stays rain down to {snow:g} degC"),
-            where=where, level="L1")]
-    if snow < rain:
-        return [Finding(
-            MET_003.id, Severity.WARNING,
-            f"{both}: precipitation is all snow at or below the first and all rain at or above "
-            "the second, so the first cannot be the higher one. DHSVM then divides snow from rain "
-            f"at {snow:g} degC alone", where=where, level="L1")]
+            MET_003.id, severity, f"{here}Rain Threshold = {r:g}, Snow Threshold = {s:g}: "
+            f"{does(r, s)}", where={"entry": key}, values={"n_cells": n} if maps else {},
+            level="L1")]
+
+    for key, cells in zip(keys, (rain, snow), strict=True):
+        if (bad := ~np.isfinite(cells)).any():
+            return finding(bad, key, lambda r, s: "DHSVM takes them, but no temperature can be "
+                           "compared with a number that is not finite")
+    if (bad := snow > 10).any():
+        return finding(bad, keys[1], lambda r, s: "DHSVM wants degC. Even at 10 degC "
+                       f"{_percent((s - 10) / (s - r) if r < 10 else 1)} of the precipitation is "
+                       "snow")
+    if (bad := snow < -10).any():
+        return finding(bad, keys[1], lambda r, s: "DHSVM wants degC. Precipitation stays rain down "
+                       f"to {s:g} degC")
+    if (bad := rain < -10).any():
+        return finding(bad, keys[0], lambda r, s: "DHSVM wants degC. At -10 degC only "
+                       f"{_percent((s + 10) / (s - r))} of the precipitation is snow")
+    if (bad := snow < rain).any():
+        return finding(bad, keys[1], lambda r, s: "precipitation is all snow at or below the first "
+                       "and all rain at or above the second, so the first cannot be the higher "
+                       f"one. DHSVM then divides snow from rain at {s:g} degC alone",
+                       Severity.WARNING)
     return []
+
+
+def _percent(share: float) -> str:
+    return f"{100 * share:.2g}%" if share < 0.99 else f"{share:.0%}"
 
 
 # ------------------------------------------------------------------ MET-004
