@@ -72,9 +72,11 @@ MAP_001 = RuleInfo(
         Evidence(
             "The Chiwawa case ships CanopyGap.bin with 1 byte per cell, while DHSVM reads the "
             "canopy gap map as 4-byte floats. The shipped INPUT has Canopy Gapping = FALSE "
-            "and never reads the file; with Canopy Gapping = TRUE DHSVM stops with error 2.",
+            "and never reads the file; with Canopy Gapping = TRUE DHSVM stops with error 2. The "
+            "Lawler case, which has a gap, ships that map with 4 bytes for each cell.",
             Status.VERIFIED_EXPERIMENT,
-            "tests/test_dhsvm_runs.py::test_chiwawa_canopy_gap_map_is_too_short (2026-11-10)",
+            "tests/test_dhsvm_runs.py::test_chiwawa_canopy_gap_map_is_too_short (2026-11-10); "
+            "tests/test_lawler.py::test_the_setups_as_distributed (2026-12-27)",
         ),
     ),
     mutations=("truncate-map", "float64-dem"),
@@ -418,8 +420,8 @@ def check_map_003(case: DhsvmCase, params: dict) -> CheckOutput:
         summary = (f"{n_failing} of {n_known} basin cells have soil no deeper than their "
                    "root zones")
     else:
-        summary = (f"{n_known} basin cells: the soil is deeper than the root zones "
-                   f"everywhere (by at least {float(margins.min()):.3g} m)" if margins.size
+        summary = (f"{n_known} basin cell{'s' * (n_known != 1)}: the soil is deeper than the root "
+                   f"zones everywhere (by at least {float(margins.min()):.3g} m)" if margins.size
                    else "no basin cell has a soil depth")
         if n_thin:
             summary += (f"; in {n_thin} cells the layer below the root zones is thinner than "
