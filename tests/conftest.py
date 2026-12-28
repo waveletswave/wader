@@ -1,4 +1,4 @@
-"""Shared fixtures: a small synthetic DHSVM case, the fetched Chiwawa case, DHSVM.
+"""Shared fixtures: a small synthetic DHSVM case, the fetched Chiwawa and Lawler cases, DHSVM.
 
 Tests that need fetched data or a DHSVM executable skip when these are missing,
 unless WADER_REQUIRE_CASES=1 (set in CI), in which case they fail.
@@ -9,6 +9,8 @@ from __future__ import annotations
 import math
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -16,7 +18,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from wader.cache import chiwawa_dir, dhsvm_executable
+from wader.cache import chiwawa_dir, dhsvm_executable, lawler_dir
 from wader.models.dhsvm.config import DhsvmConfig
 
 REPO = Path(__file__).resolve().parents[1]
@@ -296,6 +298,25 @@ def changed(entries: Entries, text: str = INPUT_TEMPLATE) -> str:
     return c.text
 
 
+GAPS: Entries = {  # what the synthetic case needs for canopy gaps in its forest
+    ("OPTIONS", "Canopy Gapping"): "TRUE",
+    ("OPTIONS", "Variable Light Transmittance"): "TRUE",
+    ("CONSTANTS", "Gap Wind Adj Factor"): "0.9",
+    ("VEGETATION", "Canopy Gap Map File"): "input/gap.bin",
+    ("VEGETATION", "Diffuse Radiation Attenuation 1"): "0.215",
+    ("VEGETATION", "Canopy View Adj Factor 1"): "1.2",
+    ("VEGETATION", "Monthly Light Extinction 1"): " ".join(["0.065"] * 12),
+}
+
+
+def open_the_canopy(root: Path, diameter: float = 20.0) -> None:
+    """Give twelve cells of the synthetic case under ``root`` a canopy gap."""
+    gaps = np.zeros((NROWS, NCOLS), dtype="<f4")
+    gaps[4:8, 1:4] = diameter
+    gaps.tofile(root / "input" / "gap.bin")
+    (root / "INPUT.synthetic").write_text(changed(GAPS, (root / "INPUT.synthetic").read_text()))
+
+
 def make_synthetic_case(root: Path, down: dict | None = None, order: dict | None = None,
                         outlet_text: str = "0") -> Path:
     """Write the synthetic case under ``root`` and return its INPUT path.
@@ -340,7 +361,8 @@ def synthetic(tmp_path: Path) -> tuple[Path, Path]:
     return make_synthetic_case(tmp_path), tmp_path
 
 
-GRIDDED_ONLY = ("stray-forcing-file",)  # mutations that need gridded forcing
+# what the synthetic case has to have for some of the mutations
+PREPARE = {"stray-forcing-file": grid_the_forcing, "gap-wider-than-its-cell": open_the_canopy}
 
 
 # ------------------------------------------------------- reference data
@@ -374,6 +396,17 @@ def chiwawa_workdir(chiwawa: Path) -> Path:
 @pytest.fixture(scope="session")
 def chiwawa_input(chiwawa: Path) -> Path:
     return chiwawa / "TestCase" / "Chiwawa" / "INPUT.Chiwawa.Baseline"
+
+
+@pytest.fixture(scope="session")
+def lawler() -> Path:
+    """Root of the fetched Lawler case. It is small, so tests that must not skip fetch it."""
+    root = lawler_dir()
+    if not (root / "MANIFEST.json").is_file():
+        if not _require():
+            _missing(f"the fetched Lawler case ({root}; run cases/lawler/fetch.py)")
+        subprocess.run([sys.executable, str(REPO / "cases" / "lawler" / "fetch.py")], check=True)
+    return root
 
 
 @pytest.fixture(scope="session")

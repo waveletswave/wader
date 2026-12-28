@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-from conftest import INPUT_TEMPLATE, NCOLS, NROWS, STAMP, make_synthetic_case
+from conftest import INPUT_TEMPLATE, NCOLS, NROWS, STAMP, make_synthetic_case, synthetic_mask
 
 from wader.core import Outcome, Severity
 from wader.models import dhsvm
@@ -34,9 +34,10 @@ def set_input(work, *replacements):
     (work / "INPUT.synthetic").write_text(text)
 
 
-def write_state(work, kind, sets, directory="state"):
-    np.zeros(sets * NROWS * NCOLS, dtype="<f4").tofile(
-        work / directory / f"{kind}.State.{STAMP}.bin")
+def write_state(work, kind, sets, directory="state", numbers=None):
+    """A state of ``sets`` data sets, each with one number in all cells: 0, or that of a list."""
+    each = np.array(numbers or [0] * sets, dtype="<f4")
+    np.repeat(each, NROWS * NCOLS).tofile(work / directory / f"{kind}.State.{STAMP}.bin")
 
 
 def test_clean_case(work):
@@ -67,7 +68,7 @@ def test_names_and_layer_counts_come_from_the_input(work):
 
 def test_short_long_and_missing_files(work):
     write_state(work, "Interception", 3)  # as for one canopy layer
-    write_state(work, "Soil", 12)  # as for four soil layers
+    write_state(work, "Soil", 12, numbers=range(12))  # as for four soil layers
     (work / "state" / f"Snow.State.{STAMP}.bin").unlink()
     res = check(work)
     assert res.outcome == Outcome.FAIL
@@ -82,6 +83,48 @@ def test_short_long_and_missing_files(work):
     assert "it holds 12 data sets, as a state written for 4 soil layers does" in long_.message
     assert f"reads only the first {10 * SET} bytes" in long_.message
     assert long_.values == {"bytes": 12 * SET, "expected_bytes": 10 * SET}
+
+
+def variables(kind, layers):
+    """What the data sets of a state hold, in their order (InitModelState.c:89-145, 299-390)."""
+    each = [str(k) for k in range(layers)]
+    if kind == "Interception":
+        return [f"rain {k}" for k in each] + [f"snow {k}" for k in each] + ["storage"]
+    return [f"water {k}" for k in each] + ["water below", "surface temperature"] + [
+        f"temperature {k}" for k in each] + ["heat", "surface water"]
+
+
+@pytest.mark.parametrize("kind, layers, written", [
+    ("Interception", 1, 2), ("Interception", 2, 3), ("Soil", 3, 4), ("Soil", 3, 6)])
+def test_a_state_for_more_layers_with_the_same_numbers_is_a_warning(work, kind, layers, written):
+    """It is an error if DHSVM takes another number for a variable than the file has for it."""
+    if layers == 1:  # no class with an overstory
+        set_input(work, ("Overstory Present 1  = TRUE", "Overstory Present 1  = FALSE"))
+    rng = np.random.default_rng(1)
+    held, read = variables(kind, written), variables(kind, layers)
+    seen = set()
+    for trial in range(200):
+        numbers = dict.fromkeys(held, 0) if not trial else {
+            name: int(rng.random() < 0.1) for name in held}
+        write_state(work, kind, len(held), numbers=list(numbers.values()))
+        same = all(numbers[a] == numbers[b] for a, b in zip(held, read, strict=False))
+        (f,) = [f for f in check(work).findings if f.where]
+        assert f.level == "L1" and f.severity == (Severity.WARNING if same else Severity.ERROR)
+        assert ("the run starts as it should" in f.message) == same
+        seen.add(same)
+    assert seen == {True, False}
+
+
+def test_only_the_basin_counts_for_the_numbers_of_a_state(work):
+    write_state(work, "Soil", 12)
+    path = work / "state" / f"Soil.State.{STAMP}.bin"
+    cells = np.fromfile(path, "<f4").reshape(12, NROWS, NCOLS)
+    outside, inside = (tuple(np.argwhere(m)[0]) for m in (synthetic_mask() == 0,
+                                                          synthetic_mask() != 0))
+    for cell, severity in ((outside, Severity.WARNING), (inside, Severity.ERROR)):
+        cells[4][cell] = 0.3  # the water below the four layers, of which DHSVM makes a temperature
+        cells.tofile(path)
+        assert check(work).findings[0].severity == severity
 
 
 def test_a_size_that_is_no_whole_number_of_data_sets(work):
