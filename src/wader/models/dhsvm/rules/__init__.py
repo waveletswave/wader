@@ -3,10 +3,12 @@
 from wader.models.dhsvm.rules import (  # noqa: F401
     cfg,
     channel,
+    constants,
     drainage,
     map,
     met,
     net,
+    options,
     reading,
     run,
     soil,
