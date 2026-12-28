@@ -91,11 +91,17 @@ def test_an_output_directory_that_has_not_been_used(work):
 
 def test_an_output_directory_with_an_earlier_run(work):
     path = work / "output" / "saturation_extent.txt"
-    path.write_text("10.02.1970-03:00:00  1.2500 \n10.01.1970-00:00:00  0.0000 \n")
+    lines = "10.01.1970-00:00:00  0.0000 \n10.02.1970-03:00:00  1.2500 \n"
+    path.write_text(lines)
     severity, level, message = only(check(work, "RUN-003"))
     assert (severity, level) == (WARNING, "L1") and message == (
         f"{path} has 2 lines of an earlier run, from 10/01/1970-00 to 10/02/1970-03. DHSVM writes "
         "its other files anew, but adds to this one, so it will hold both runs")
+    path.write_text(3 * lines + "10.01.1970-00:00:00  0.0000 \n")  # the last run stopped
+    res = check(work, "RUN-003")
+    assert res.findings[0].values == {"lines": 7, "runs": 4} and only(res)[2] == (
+        f"{path} has 7 lines of 4 earlier runs, from 10/01/1970-00 to 10/02/1970-03. DHSVM writes "
+        "its other files anew, but adds to this one, so it will hold 5 runs")
     # another directory, or another beginning of the names of the files
     assert not check(work, "RUN-003", output(Output_Directory="output/b.")).findings
 
