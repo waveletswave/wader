@@ -669,6 +669,34 @@ def float64_dem(case: DhsvmCase, params: dict) -> Mutated:
 
 
 @_operator(MutationInfo(
+    name="nodata-in-dem",
+    title="Leave a basin cell of the DEM without an elevation",
+    targets=("DHSVM-MET-003",),
+    description=(
+        "Write -9999 (or `value`, e.g. nan), a mark for missing data, into the basin cell in the "
+        "middle of those without a channel, as where a DEM does not cover the whole basin."
+    ),
+    dhsvm="runs to the end with exit status 0 and the same warnings. On Chiwawa the air over that "
+          "cell is 72 degC warmer, and the outlet of the first five days does not show it. With "
+          "nan it stops at the first time step, 'Table index out of bounds', exit 47",
+))
+def nodata_in_dem(case: DhsvmCase, params: dict) -> Mutated:
+    value = float(params.get("value", -9999))
+    dem = case.dem.astype("<f4").copy()
+    hillside = case.mask.copy()
+    sm = case.stream_map
+    on_grid = (sm.row >= 0) & (sm.row < dem.shape[0]) & (sm.col >= 0) & (sm.col < dem.shape[1])
+    hillside[sm.row[on_grid], sm.col[on_grid]] = False
+    places = np.argwhere(hillside if hillside.any() else case.mask)
+    if not len(places):
+        raise MutationError("the mask has no basin cell")
+    row, col = (int(v) for v in places[len(places) // 2])
+    before, dem[row, col] = float(dem[row, col]), value
+    return Mutated(MUTATIONS["nodata-in-dem"][0], {DEM: dem.tobytes()},
+                   [f"DEM: row {row}, column {col} from {before:.6g} to {value:g} m"])
+
+
+@_operator(MutationInfo(
     name="pit-in-dem",
     title="Dig a hole into the DEM",
     targets=("DHSVM-NET-014",),
