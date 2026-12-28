@@ -26,8 +26,8 @@ independent of every generator, so that its verdicts can be trusted.
    its error, and a test on a clean reference case showing that it raises no
    false alarm. Add the mutation operator to
    `src/wader/models/dhsvm/mutate.py` (or `mutate_vegetation.py`,
-   `mutate_forcing.py`, `mutate_input.py`) and list it in the rule's
-   `mutations`.
+   `mutate_forcing.py`, `mutate_input.py`, `mutate_state.py`) and list it in the
+   rule's `mutations`.
 3. **Never commit reference data.** Fetch data from upstream at test time and
    cache it locally (`${WADER_CACHE:-~/.cache/wader}`). The pinned commit of
    DHSVM-PNNL has no license file. Upstream added one on 2026-12-19
@@ -63,6 +63,10 @@ independent of every generator, so that its verdicts can be trusted.
 
   Severities are error, warning and info. A rule may span levels (`L0/L1`);
   then every finding states its own level (`Finding.level`).
+- **Say why a limit is what it is.** A number that decides between a finding and
+  none is a parameter (`RuleInfo.params`), so that a user can change it, and
+  `RuleInfo.reasons` says why it has its value. Take it from what DHSVM itself
+  writes or from an experiment, and say when the limit does not fit.
 - **One rule owns one defect.** NET-001, NET-007 and NET-010 each cover one
   channel file (network, map, classes) and report everything that makes DHSVM
   reject that file, table errors included; NET-003 covers the links. SOIL-001
@@ -72,6 +76,8 @@ independent of every generator, so that its verdicts can be trusted.
   and MET-004 what DHSVM cannot read in the station files. CFG-004 owns the
   options and what they need, CFG-005 the grid and the constants, RUN-002
   whether the output directory is there, and RUN-004 the rest of [OUTPUT].
+  STA-001 owns whether DHSVM can read the state files, STA-003 and STA-004 what
+  they hold. STA-003 leaves out cells whose soil the MAP and SOIL rules report.
   CFG-003 says which lines DHSVM does not read as they stand;
   an entry that is missing for that reason belongs to its own rule, unless
   DHSVM takes a value of its own and goes on. Do not report the same defect
@@ -80,8 +86,8 @@ independent of every generator, so that its verdicts can be trusted.
   the input ("DHSVM rejects the network (exit 5)", "DHSVM never uses this
   record"). Every mutation states what DHSVM does with the mutant
   (`MutationInfo.dhsvm`), and `tests/test_dhsvm_runs.py`,
-  `tests/test_dhsvm_forcing.py`, `tests/test_dhsvm_input.py` or
-  `tests/test_lawler.py` must run DHSVM on it;
+  `tests/test_dhsvm_forcing.py`, `tests/test_dhsvm_input.py`,
+  `tests/test_dhsvm_states.py` or `tests/test_lawler.py` must run DHSVM on it;
   `test_every_mutation_has_a_dhsvm_experiment` fails otherwise. Reading the
   source is not enough: an experiment corrected the first reading of what
   DHSVM does with map records outside the basin mask.
@@ -97,16 +103,18 @@ independent of every generator, so that its verdicts can be trusted.
   of them). What is true of Chiwawa alone is not yet true of DHSVM setups.
 - **DHSVM computes the synthetic case** of `tests/conftest.py` in a few
   hundredths of a second, so experiments that need no real basin use it
-  (`quick` in `tests/test_dhsvm_input.py`). Keep it a case that DHSVM runs and
-  that passes every rule.
+  (`quick` in `tests/conftest.py`). Keep it a case that DHSVM runs and that
+  passes every rule. A winter of Lawler can begin on any day, from the state that
+  DHSVM writes of it (`winter` in `tests/test_dhsvm_states.py`).
 - **Findings in the reference cases are tested as findings.** Chiwawa as
   distributed fails DHSVM-NET-013 (its outlet is written as -1), DHSVM-NET-014
   (the water of 147 cells reaches no channel), DHSVM-CFG-001 (its forcing comes
   three hours late), DHSVM-CFG-003 (its INPUT sets a multiplier under a name
-  that DHSVM no longer looks up) and DHSVM-RUN-002 (its INPUT names an output
-  directory the repository does not contain). `tests/test_chiwawa.py` asserts
-  all five, and tests the clean case of those rules on a copy of the INPUT with
-  these things put right. Lawler as distributed fails DHSVM-CFG-001 (its forcing
+  that DHSVM no longer looks up), DHSVM-STA-003 (its soil state has negative
+  water contents) and DHSVM-RUN-002 (its INPUT names an output directory the
+  repository does not contain). `tests/test_chiwawa.py` asserts all six, and
+  tests the clean case of those rules on a copy of the INPUT with these things
+  put right. Lawler as distributed fails DHSVM-CFG-001 (its forcing
   has three clocks), DHSVM-RUN-002 (again no output directory) and DHSVM-STA-001
   (states for two canopy layers, all 0: a warning), and `tests/test_lawler.py`
   does the same. Never create files inside a cached case to make a test pass,
@@ -149,6 +157,8 @@ src/wader/models/dhsvm/      config.py  INPUT parser (DHSVM semantics), dates
                              sun.py     DHSVM's own sun (CalcSolar.c) beside the true one
                              flow.py    DHSVM's own flow directions (SlopeAspect.c), and
                                         where the water ends that follows them
+                             states.py  what the state files hold, and what DHSVM makes of the
+                                        water in the soil (InitModelState.c, WaterTableDepth.c)
                              outputs.py the variables that DHSVM can be asked for (VarID.c), and
                                         the times at which it writes
                              rules/     cfg.py (CFG-001, CFG-002), reading.py (CFG-003),
@@ -157,14 +167,16 @@ src/wader/models/dhsvm/      config.py  INPUT parser (DHSVM semantics), dates
                                         net.py (NET-*), channel.py (NET-008, NET-012),
                                         drainage.py (NET-014),
                                         map.py (MAP-*), soil.py (SOIL-*),
-                                        vegetation.py (VEG-*), sta.py (STA-*),
+                                        vegetation.py (VEG-*), sta.py (STA-001),
+                                        stored.py (STA-003, STA-004),
                                         run.py (RUN-002), output.py (RUN-001, -003, -004);
                                         table.py reads and judges the numbers of the soil
                                         and vegetation tables
                              mutate.py  error-injection operators; mutate_vegetation.py has
                                         those of the vegetation table, mutate_forcing.py
-                                        those of the weather, the clock and the period, and
-                                        mutate_input.py those of the INPUT and its output
+                                        those of the weather, the clock and the period,
+                                        mutate_input.py those of the INPUT and its output, and
+                                        mutate_state.py those of what the state files hold
 src/wader/cli.py             wader check | rules | mutate | mutations
 cases/chiwawa/               fetch.py (sparse checkout), run.py (DHSVM run)
 cases/lawler/                the same; run.py compares with the output that PNNL ships
