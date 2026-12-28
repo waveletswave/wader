@@ -1,6 +1,6 @@
-"""Mutation operators for the vegetation table: see ``mutate``, which holds the others.
+"""Mutation operators for the vegetation: see ``mutate``, which holds the others.
 
-All of them change numbers or words of [VEGETATION] entries and no file.
+All but the last change numbers or words of [VEGETATION] entries and no file.
 """
 
 from __future__ import annotations
@@ -212,3 +212,27 @@ def canopy_height_cm(case: DhsvmCase, params: dict) -> Mutated:
             changes.append(f"vegetation class {t.index}: heights "
                            + " and ".join(f"{100 * v:g}" for v in old))
     return _mutant("canopy-height-cm", values, changes)
+
+
+@_operator(MutationInfo(
+    name="gap-wider-than-its-cell",
+    title="Make the canopy gaps larger than their cells",
+    targets=("DHSVM-VEG-007",),
+    description=(
+        "Give every canopy gap a diameter of 1.2 times the cell size (parameter: `cells`), as "
+        "with diameters in feet. The area of a round gap is that of its cell at 1.128 times."
+    ),
+    dhsvm="crashes in its first time step without a message: it asks for the text of error 72, "
+          "beyond the 70 that there are",
+))
+def gap_wider_than_its_cell(case: DhsvmCase, params: dict) -> Mutated:
+    if not case.flag("Canopy Gapping"):
+        raise MutationError("the setup has no canopy gaps (Canopy Gapping is not TRUE)")
+    entry = (VEGETATION, "Canopy Gap Map File")
+    old = np.fromfile(case.path(*entry), "<f4")
+    if not (old > 0).any():
+        raise MutationError("no cell of the canopy gap map has a gap")
+    wide = float(params.get("cells", 1.2)) * case.grid.cellsize
+    new = np.where(old > 0, wide, old).astype("<f4")
+    return Mutated(MUTATIONS["gap-wider-than-its-cell"][0], {entry: new.tobytes()},
+                   [f"{int((old > 0).sum())} canopy gaps: diameter {wide:g} m"])
