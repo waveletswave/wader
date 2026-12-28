@@ -4,7 +4,8 @@ does, and judging them.
 DHSVM reads one class after the other, each entry as ``<key> <class number> = <numbers>``.
 An entry that is missing, is not a number or does not hold exactly the right number of
 numbers stops it (``ReportError(..., 51)`` after ``CopyFloat``, GetInit.c:311-327). What the
-numbers are it hardly looks at. This module holds what the rules on the two tables share.
+numbers are it hardly looks at. This module holds what the rules on the two tables share, and
+``missing`` and ``joined`` for the rules on single entries.
 """
 
 from __future__ import annotations
@@ -16,9 +17,10 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from wader.core.rules import Finding, InputProblem, Severity
+from wader.core.rules import Finding, InputProblem, NotApplicable, Severity
 from wader.models.dhsvm.case import DhsvmCase
 from wader.models.dhsvm.config import DhsvmConfig, c_floats, c_int
+from wader.models.dhsvm.entries import title
 
 CAP = 20  # classes or cells listed per finding
 EXIT_51 = "DHSVM stops ('Key not found or invalid entry', exit 51)"
@@ -189,5 +191,34 @@ def classes_in_basin(case: DhsvmCase, name: str, n_types: int) -> set[int]:
     every = set(range(1, n_types + 1))
     try:
         return every & {int(c) for c in np.unique(getattr(case, name)[case.mask])}
-    except InputProblem:
+    except (InputProblem, NotApplicable):
         return every
+
+
+# ------------------------------------------------------------------ entries that are not there
+def missing(rule: str, section: str, key: str, need: str = "") -> Finding:
+    """An entry that DHSVM needs and does not find. ``joined`` puts several into one finding."""
+    return Finding(rule, Severity.ERROR, "", where={"entry": title(key), "section": section,
+                                                    "need": need}, level="L0")
+
+
+def joined(findings: list[Finding]) -> list[Finding]:
+    """The findings with one for all entries of a section that are missing for one reason."""
+    out, groups = [], {}
+    for f in findings:
+        if "need" not in f.where:
+            out.append(f)
+            continue
+        section, need = f.where["section"], f.where["need"]
+        if (section, need) not in groups:
+            groups[section, need] = []
+            out.append(f)
+        groups[section, need].append(f.where["entry"])
+    for f in out:
+        if "need" in f.where:
+            section, need = f.where["section"], f.where.pop("need")
+            names = groups[section, need]
+            some = f"{', '.join(names[:-1])} and {names[-1]} are" if names[1:] else f"{names[0]} is"
+            f.message = f"[{section}] {some} missing or empty{need}; {EXIT_51}"
+            f.where = {"entry": names[0], "entries": names} if names[1:] else {"entry": names[0]}
+    return out

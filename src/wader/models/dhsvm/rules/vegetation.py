@@ -913,8 +913,7 @@ def check_veg_006(case: DhsvmCase, params: dict) -> CheckOutput:
     content = text(case.config, "CONSTANTS", "Reference Height")
     reference = c_float(content)
     if reference is None:
-        raise InputProblem(f"[CONSTANTS] Reference Height = {content!r} is not a number; "
-                           f"{EXIT_51}")
+        raise NotApplicable("[CONSTANTS] Reference Height is not a number (see DHSVM-CFG-005)")
     ground = c_float(text(case.config, "CONSTANTS", "Ground Roughness")) or 0.0
     heights = veg.rows("Height", used=False)
     trunks = veg.rows("Trunk Space", used=False)
