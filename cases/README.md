@@ -23,3 +23,29 @@ chiwawa-e6f333d/
   TestCase/Chiwawa/        as upstream (INPUT.Chiwawa.Baseline, input/, modelstate/, LivnehForcing/)
   run/<name>/              DHSVM working directories (the INPUT uses ../../TestCase/... paths)
 ```
+
+## lawler
+
+PNNL's Lawler test case (`TestCase/Lawler` of pnnl/DHSVM-PNNL `e6f333d`): one
+basin cell of 90 m in a grid of 3 x 3, in northern Idaho, from 10/01/2007 to
+05/15/2008 in steps of half an hour, with weather from one station. Three INPUT
+files differ in the canopy: a forest, a gap of 60 m in the forest, and an
+opening. PNNL ships the output of its own runs with it.
+
+| Script | What it does |
+|---|---|
+| `fetch.py` | Partial clone and sparse checkout of the INPUT files, the maps and states, the two station files that the INPUT files name, and PNNL's output. 74 files; the download is about 6 MB and takes about 2 s. Left out are the other station files, the measurements and a program without source. |
+| `run.py` | Runs DHSVM on the three setups from `<case>/run/<setup>/`, each over the whole period in less than a second, and compares the output with PNNL's. |
+
+DHSVM `e6f333d`, as `scripts/build_dhsvm.sh` builds it, gives PNNL's numbers:
+`Mass.Balance`, `Stream.Flow` and `Streamflow.Only` are the same byte for byte in
+all three setups, and so are all columns of `Aggregated.Values` but one. That is
+`PotTransp.Story0`, which in PNNL's files is smaller by 1800 x 1800, the square of
+the time step in seconds: from commit `9bd7e96` (2019-06-27) to `902bb2a`
+(2021-06-10) DHSVM divided it by the time step where it multiplies now. So the
+output is from a DHSVM between these two. `Pixel.CENTER` is not compared, because
+its columns have changed as well.
+
+Why a second case: Chiwawa has steps of three hours, gridded forcing, a network
+of 494 segments and numbers for all its constants. Lawler has none of these, so
+it shows where a rule holds only for setups like Chiwawa.

@@ -384,6 +384,11 @@ def _zmin(case: DhsvmCase, cells: np.ndarray) -> float:
     return float(case.dem[cells[:, 0], cells[:, 1]].min())
 
 
+def _no_links(not_evaluated: int) -> str:
+    return (f"none of the {not_evaluated} link{'s' * (not_evaluated != 1)} could be tested"
+            if not_evaluated else "no segment flows into another one")
+
+
 # ------------------------------------------------------------------ NET-004
 NET_004 = RuleInfo(
     id="DHSVM-NET-004",
@@ -432,9 +437,10 @@ def check_net_004(case: DhsvmCase, params: dict) -> CheckOutput:
                                 f"{not_evaluated} link(s) not evaluated: a segment has no "
                                 "stream-map cells inside the grid"))
     n_bad = sum(f.severity == Severity.ERROR for f in findings)
-    max_rise = max(rises) if rises else float("nan")
+    max_rise = max(rises, default=None)
     return CheckOutput(
-        summary=f"{n_bad} of {len(rises)} links rise more than {tol:g} m "
+        summary=_no_links(not_evaluated) if max_rise is None else
+                f"{n_bad} of {len(rises)} links rise more than {tol:g} m "
                 f"(largest rise {max_rise:+.1f} m)",
         findings=findings,
         metrics={"links": len(rises), "uphill": n_bad, "max_rise_m": max_rise,
@@ -491,9 +497,10 @@ def check_net_005(case: DhsvmCase, params: dict) -> CheckOutput:
                                 f"{not_evaluated} link(s) not evaluated: a segment has no "
                                 "stream-map cells inside the grid"))
     n_bad = sum(f.severity == Severity.ERROR for f in findings)
-    gmax = max(gaps) if gaps else float("nan")
+    gmax = max(gaps, default=None)
     return CheckOutput(
-        summary=f"{n_bad} of {len(gaps)} links have a gap over {max_gap:g} cells "
+        summary=_no_links(not_evaluated) if gmax is None else
+                f"{n_bad} of {len(gaps)} links have a gap over {max_gap:g} cells "
                 f"(largest {gmax:.2f} cells = {gmax * km:.2f} km)",
         findings=findings,
         metrics={"links": len(gaps), "jumps": n_bad, "max_gap_cells": gmax,
@@ -613,7 +620,7 @@ def check_net_006(case: DhsvmCase, params: dict) -> CheckOutput:
     by_id, cells = case.network.by_id(), case.cells
     edge = _edge_cells(case.mask) & np.isfinite(case.dem)
     if not edge.any():
-        raise NotApplicable("the basin mask has no in-basin cells")
+        raise NotApplicable("the mask has no basin cell (see DHSVM-CFG-005)")
     share = _shares(case, down)
     if not share:
         raise NotApplicable("no segment leaves the network (see DHSVM-NET-003)")

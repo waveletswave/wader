@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 from calendar import month_name
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import numpy as np
 
@@ -51,9 +51,10 @@ CFG_001 = RuleInfo(
         "basin: a warning from `warn_shift_hours`, an error from `max_shift_hours` or if DHSVM "
         "loses more than `max_dark_share` of the shortwave. Clouds that come in the same half of "
         "each day, or a ridge beside a gauge, can move the light by half an hour. It compares the "
-        "calendar months as well: stamps in daylight saving time, or data from two sources, move "
-        "the light during the run, by `max_drift_hours` or more. DHSVM also "
-        "loses light with a time step of more than six hours that ends after midnight by the "
+        "calendar months as well, and the `days_beside_jump` days before and after each day: "
+        "stamps in daylight saving time, or data from two sources, move the light during the run, "
+        "by `max_drift_hours` or more between two months or by `min_jump_hours` at once. DHSVM "
+        "also loses light with a time step of more than six hours that ends after midnight by the "
         "sun, and on a day on which the sun does not set. It stops if `Center Latitude`, `Center "
         "Longitude` or `Time Zone Meridian` is not a number (L0), but takes any number: with "
         "latitude and longitude the wrong way round, or in metres, it may have no sun at all."
@@ -97,13 +98,19 @@ CFG_001 = RuleInfo(
             "by hand (2026-12-27)",
         ),
         Evidence(
-            "PNNL's Lawler case has two clocks. Until 02/16/2008 each number stands in two records "
-            "in a row, as from hourly data, the light comes 91 minutes later than the sun, and "
-            "DHSVM sets 6.4% of the shortwave to 0. After that no two records are the same, the "
-            "light comes 13 minutes later, and 0.1% is lost. With the first part an hour and a "
-            "half earlier the opening has up to 26 mm less snow water.",
+            "PNNL's Lawler case, one winter in Idaho, has three clocks. Until 02/16/2008 each "
+            "number stands in two records in a row, as from hourly data, and the light comes 73 "
+            "to 102 minutes later than the sun. The measurements after that go by the clock on "
+            "the wall: the light comes 35 minutes earlier until 03/09/2008, the day on which "
+            "daylight saving time began, and 22 to 27 minutes later from then on. The records of "
+            "the hour that this clock skips are made up. DHSVM sets 3.3% of the shortwave to 0. "
+            "With the three parts 90 minutes earlier, 30 minutes later and 30 minutes earlier the "
+            "light agrees with the sun to 12 minutes in every month, 0.4% is lost, and the opening "
+            "has up to 26 mm less snow water.",
             Status.VERIFIED_EXPERIMENT,
-            BY_HAND,
+            "tests/test_lawler.py::test_the_forcing_has_three_clocks, "
+            "::test_the_forcing_put_right_agrees_with_the_sun, "
+            "::test_dhsvm_with_the_clocks_put_right (2026-12-27)",
         ),
         Evidence(
             "A shortwave of 500 W/m2 in every record, day and night, reaches the ground only in "
@@ -152,8 +159,16 @@ CFG_001 = RuleInfo(
     ),
     mutations=("meridian-of-utc",),
     params={"warn_shift_hours": 0.75, "max_shift_hours": 1.5, "max_dark_share": 0.02,
-            "max_drift_hours": 0.75, "min_days": 5, "min_days_of_month": 10},
+            "max_drift_hours": 0.75, "min_jump_hours": 0.6, "days_beside_jump": 14, "min_days": 5,
+            "min_days_of_month": 10},
 )
+
+
+# A jump of the light has to be so many standard errors, by the scatter of the single days. With 4,
+# weather that lasts for some days looks like a jump. With 6 a jump of an hour is found in nine of
+# ten trials if the days lie 20 minutes apart, as in PNNL's Lawler case, and in four of ten if they
+# lie 30 minutes apart.
+ERRORS = 6
 
 
 def _hours(value: float) -> str:
@@ -188,6 +203,53 @@ def _by_month(f: Forcing, series: list[Series], count: int, params: dict) -> dic
                 above[k].real / steps[k] >= 50 and abs(light[k]) > 0.2 * plain[k].real):
             out[k + 1] = hours_between(on_clock(light[k]), on_clock(sun[k]))
     return out
+
+
+def _jumps(f: Forcing, count: int, params: dict) -> list[tuple[datetime, float]]:
+    """The days from which on the light comes at another time against the sun, and by how many hours
+    later than in the days before."""
+    side = int(params["days_beside_jump"])
+    sun = f.by_day(f.sun.top[:count])
+    # for each day the hour of its light, against that of the sun, as a point on a clock face
+    late = f.daily * np.conj(sun) / np.where(sun == 0, 1, np.abs(sun))
+    sums = [np.concatenate([[0], np.cumsum(v)]) for v in (late, np.abs(late), np.abs(late) ** 2)]
+    total = sums[0]
+
+    def days(first: np.ndarray, last: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """The sum of some days, and the variance of its angle by the scatter of these days."""
+        point, light, squares = (v[last] - v[first] for v in sums)
+        light = np.maximum(light, 1e-9)
+        together = np.clip(np.abs(point) / light, 1e-9, 1)  # 1: at the same hour every day
+        return point, -2 * np.log(together) * squares / light**2
+
+    places = np.arange(side, len(late) - side + 1)
+    if not len(places):
+        return []
+    (before, error), (after, other) = days(places - side, places), days(places, places + side)
+    moved = np.abs(np.angle(after * np.conj(before)))
+    moved = np.where(moved > ERRORS * np.sqrt(error + other), moved * 12 / math.pi, 0)
+    out = []
+    while moved.max() >= params["min_jump_hours"]:
+        near = places[moved.argmax()]
+        first, last, cuts = near - side, near + side, np.arange(near - side + 1, near + side)
+        # at the right place the days before it agree best with one another, and so do those after
+        day = int(cuts[(np.abs(total[cuts] - total[first]) +
+                        np.abs(total[last] - total[cuts])).argmax()])
+        old = total[day] - total[max(day - side, 0)]
+        new = total[min(day + side, len(late))] - total[day]
+        out.append((f.steps.start + timedelta(days=day),
+                    float(np.angle(new * np.conj(old))) * 12 / math.pi))
+        moved[np.abs(places - day) < side] = 0
+        moved[np.abs(places - near) < side] = 0
+    return sorted(out)
+
+
+def _on_days(jumps: list[tuple[datetime, float]]) -> str:
+    """``around Sunday 03/09/2008 (55 minutes later) and 3 more times``."""
+    said = [f"around {day:%A} {day:%m/%d/%Y} ({_shift(hours)})" for day, hours in jumps]
+    if len(said) > 3:
+        said[2:] = [f"{len(said) - 2} more times"]
+    return " and ".join([", ".join(said[:-1]), said[-1]] if said[1:] else said)
 
 
 @register(MODEL, CFG_001)
@@ -268,19 +330,25 @@ def check_cfg_001(case: DhsvmCase, params: dict) -> CheckOutput:
     months = _by_month(f, series, count, params)
     metrics["late_hours_by_month"] = months
     first, last = (pick(months, key=months.get) for pick in (min, max)) if months else (1, 1)
+    drift = months[last] - months[first] if months else 0.0
+    jumps = _jumps(f, count, params)
+    metrics["jumps"] = {f"{day:%m/%d/%Y}": hours for day, hours in jumps}
     if abs(light) / total < 0.2:
         findings.append(Finding(
             CFG_001.id, Severity.ERROR,
             f"the shortwave of the forcing is about the same at all hours.{lost} Daily means "
             "need a course over the day", values={"dark_share": dark}, level="L1"))
-    elif months and months[last] - months[first] >= params["max_drift_hours"]:
+    elif jumps or drift >= params["max_drift_hours"]:
         findings.append(Finding(
             CFG_001.id, Severity.ERROR if dark > params["max_dark_share"] else Severity.WARNING,
-            "the light of the forcing moves against the sun over the basin during the run: in "
-            f"{month_name[first]} it comes {_shift(months[first])}, in {month_name[last]} "
-            f"{_shift(months[last])}. Daylight saving time or data from two sources do that, and "
-            f"DHSVM has one clock for the whole run.{lost}",
-            values={"drift_hours": months[last] - months[first], "dark_share": dark}, level="L1"))
+            "the light of the forcing moves against the sun over the basin during the run"
+            + (f": in {month_name[first]} it comes {_shift(months[first])}, in "
+               f"{month_name[last]} {_shift(months[last])}"
+               if drift >= params["max_drift_hours"] else "")
+            + (f". It moves at once, {_on_days(jumps)}" if jumps else "")
+            + ". Daylight saving time or data from two sources do that, and DHSVM has one clock "
+            f"for the whole run.{lost}",
+            values={"drift_hours": drift, "dark_share": dark}, level="L1"))
     elif abs(late) < params["warn_shift_hours"]:
         if dark > params["max_dark_share"]:
             findings.append(Finding(

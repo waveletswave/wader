@@ -2,12 +2,14 @@
 and constants, and what it writes of what [OUTPUT] asks for.
 
 They are the evidence (status ``verified-experiment``) of DHSVM-CFG-003 to 005 and of
-DHSVM-RUN-001, -003 and -004. Most of them use the synthetic case of ``conftest``, which DHSVM
-computes in a few hundredths of a second. Those that say how large an effect is use Chiwawa.
+DHSVM-RUN-001, -003 and -004, and part of that of DHSVM-MET-003 and -STA-001. Most of them use the
+synthetic case of ``conftest``, which DHSVM computes in a few hundredths of a second. Those that
+say how large an effect is use Chiwawa.
 """
 
 from __future__ import annotations
 
+import math
 import random
 import re
 import shutil
@@ -32,6 +34,8 @@ from conftest import (
     changed,
     forcing_records,
     make_synthetic_case,
+    open_the_canopy,
+    synthetic_dem,
     write_records,
 )
 from test_dhsvm_runs import INPUT_MUTATIONS, run_any, variant
@@ -495,6 +499,67 @@ def test_impossible_constants(quick, entry, value, status, words):
     assert any(words in f.message and f.severity == Severity.ERROR for f in got.found("CFG-005"))
 
 
+@pytest.mark.parametrize(("value", "status"), [("-9998", 0), ("-9999", 88), ("nan", 88)])
+def test_a_multiplier_that_dhsvm_takes_for_none(quick, value, status):
+    """-9999 is its own mark for a multiplier that is a map."""
+    got = quick(changed({(CONSTANTS, "Precipitation Multiplier Map"): value}))
+    assert got.status == status and got.ended == (status == 0)
+    assert ("No valid input of precipitation multiplier" in got.log) == (status == 88)
+    [f] = got.found("MET-003")
+    assert (f.severity, f.level) == (Severity.ERROR, "L0" if status else "L1")
+
+
+def at_the_end(got: Got, column: str) -> float:
+    """The number of a column of Aggregated.Values in the last step. The heading names three
+    layers for NetShort and for LongIn. Each has room for two (ExecDump.c:1223-1226, 1295-1301;
+    data.h:281-282), and as wader builds DHSVM the rows have two. So Tair, the last column, stands
+    under the name of another one if the canopy has two layers."""
+    head, *rows = [line.split() for line in got.files["Aggregated.Values"].decode().splitlines()]
+    assert head[-1] == "Tair" and len(head) == len(rows[0]) + 2
+    k = -1 if column == "Tair" else head.index(column)
+    assert k <= head.index("NetShort.Story2")
+    return float(rows[STEPS - 1][k])
+
+
+def upper_rows(key: str, usual: float, value: float, rows: int = 6) -> tuple[Entries, Callable]:
+    """A constant as a map with another value in the upper rows: entries, and how to write it."""
+    def prepare(work: Path) -> None:
+        cells = np.full((NROWS, NCOLS), usual, "<f4")
+        cells[:rows] = value
+        cells.tofile(work / "input" / "constant.bin")
+    return {(CONSTANTS, key): "input/constant.bin"}, prepare
+
+
+def test_a_multiplier_map_counts_in_each_cell(quick):
+    """A mark for missing data gives a cell no precipitation, unless it is the lowest one."""
+    flat = {(CONSTANTS, "Precipitation Lapse Rate"): "0"}
+    entries, prepare = upper_rows("Precipitation Multiplier Map", 0, -9999)
+    base, got = quick(changed(flat)), quick(changed(flat | entries), prepare)
+    assert base.ended and got.ended
+    [f] = got.found("MET-003")
+    dry = f.values["share"]
+    assert dry == pytest.approx((6 * NCOLS - 2) / (CELLS - 4)) and f"leaves {dry:.1%}" in f.message
+    assert got.balance("Precip/Inflow") == pytest.approx(
+        (1 - dry) * base.balance("Precip/Inflow"), rel=0.01)
+
+
+@pytest.mark.parametrize(("key", "usual"), [("Snow Threshold", 0.5), ("Rain Threshold", -0.5)])
+def test_a_threshold_map_counts_in_each_cell(quick, key, usual):
+    """In cold weather. With a Snow Threshold of -9999 a cell has no snow. A Rain Threshold of -9999
+    makes about a thousandth of its precipitation snow, and here that does not last."""
+    entries, prepare = upper_rows(key, usual, -9999)
+
+    def cold(work: Path) -> None:
+        COLD(work)
+        prepare(work)
+
+    base, got = quick(prepare=COLD), quick(changed(entries), cold)
+    assert base.ended and got.ended
+    [f] = got.found("MET-003")
+    assert (f.severity, f.level) == (Severity.ERROR, "L1") and f.values == {"n_cells": 70}
+    assert at_the_end(got, "Swq") == pytest.approx(0.5 * at_the_end(base, "Swq"), rel=0.01)
+
+
 def test_two_constants_have_no_effect(quick):
     """Snow LAI Multiplier is read into a variable that nothing uses, and Ground Roughness is for
     cells without an understory."""
@@ -518,6 +583,41 @@ def test_an_outside_value_that_the_mask_does_not_hold(quick):
     assert quick(changed({(CONSTANTS, "Outside Basin Value"): "256"})).files == base.files
 
 
+def test_a_basin_cell_without_an_elevation(quick):
+    """With -9999 in one basin cell, 9,999 m and more below the others, DHSVM runs, with the
+    temperature that the lapse rate gives there. With nan it stops and does not name the DEM."""
+    def dem(value: float) -> Callable[[Path], None]:
+        def prepare(work: Path) -> None:
+            path = work / "input" / "dem.bin"
+            cells = np.fromfile(path, "<f4").reshape(NROWS, NCOLS)
+            cells[6, 2] = value
+            cells.tofile(path)
+        return prepare
+
+    base, got = quick(), quick(prepare=dem(-9999))
+    assert got.ended and got.log.lower().count("warning") == base.log.lower().count("warning")
+    [f] = got.found("MET-003")
+    assert (f.severity, f.level) == (Severity.ERROR, "L1") and "the DEM holds -9,999" in f.message
+    warmer = 0.0065 * (synthetic_dem()[6, 2] + 9999) / (CELLS - 4)  # the mean of the basin
+    assert at_the_end(got, "Tair") - at_the_end(base, "Tair") == pytest.approx(warmer, rel=0.01)
+    got = quick(prepare=dem(math.nan))
+    stops(got, 47, "Table index out of bounds")
+    [f] = got.found("MET-003")
+    assert (f.severity, f.level) == (Severity.ERROR, "L0") and "the DEM holds nan" in f.message
+
+
+def test_a_mask_without_a_basin(quick):
+    """DHSVM divides by the number of basin cells, 0, and ends as after a run that went well."""
+    got = quick(prepare=lambda work: np.zeros(CELLS, "u1").tofile(work / "input" / "mask.bin"))
+    assert got.ended and b"nan" in got.files["Mass.Final.Balance"]
+    [f] = got.found("CFG-005")
+    assert (f.severity, f.level) == (Severity.ERROR, "L1") and "there is no basin" in f.message
+    # the rules that look at basin cells have nothing to say, and none of them fails to run
+    assert not [r for r in got.report.results if r.outcome == Outcome.ERROR]
+    skipped = {r.rule.id for r in got.report.results if "DHSVM-CFG-005" in r.summary}
+    assert skipped == {"DHSVM-MET-003", "DHSVM-NET-006", "DHSVM-SOIL-003"}
+
+
 @pytest.mark.parametrize(("latitude", "longitude", "light"), [
     ("45.155", "-122.998", True),
     ("-122.998", "45.155", False),  # the wrong way round
@@ -533,6 +633,70 @@ def test_a_place_that_is_not_on_the_earth(quick, latitude, longitude, light):
     assert got.ended and len(rows) == STEPS + 1
     assert any(float(row[k]) > 0 for row in rows for k in columns) == light
     assert [f.level for f in got.found("CFG-001")] == ([] if light else ["L1"])
+
+
+# ------------------------------------------------------------------ STA-001: states for more layers
+CANOPY = {"rain": (0, 0.0005), "snow": (0, 0.005), "storage": (0, 0.0005)}  # m; what can be there
+GROUND = {"water": (0.2, 0.35), "water below": (0.25, 0.35), "surface temperature": (0, 5),
+          "temperature": (0, 5), "heat": (0, 0), "surface water": (0, 0.002)}
+
+
+@pytest.mark.parametrize(("kind", "layers", "written"), [("Interception", 2, 3),
+                                                         ("Interception", 2, 4), ("Soil", 3, 4),
+                                                         ("Soil", 3, 5)])
+def test_a_state_that_is_written_for_more_layers(quick, kind, layers, written):
+    """Where the rule reports only a warning, DHSVM gives the same output as with a state of the
+    right size. Each variable has one number in all cells."""
+    order = (["rain", "snow", "storage*"] if kind == "Interception" else
+             ["water", "water below*", "surface temperature*", "temperature", "heat*",
+              "surface water*"])  # * once, the others for each layer
+    values = CANOPY if kind == "Interception" else GROUND
+
+    def state(numbers: dict, n: int) -> Callable[[Path], None]:
+        """The state for ``n`` layers of a file that has these numbers."""
+        sets = [numbers[v.strip("*"), k] for v in order for k in range(1 if "*" in v else n)]
+
+        def prepare(work: Path) -> None:
+            np.repeat(np.array(sets, "<f4"), CELLS).tofile(
+                work / "state" / f"{kind}.State.10.01.1970.00.00.00.bin")
+        return prepare
+
+    rng = random.Random(4)
+    seen = set()
+    for trial in range(12):
+        # in every other trial few variables differ, so that some files hold the same numbers
+        numbers = {(v.strip("*"), k): (rng.uniform if trial % 2 else lambda low, high: rng.choice(
+            [low] * 9 + [high]))(*values[v.strip("*")]) for v in order for k in range(written)}
+        if kind == "Interception" and trial % 4 == 0:
+            numbers = dict.fromkeys(numbers, 0.0)
+        got, right = quick(prepare=state(numbers, written)), quick(prepare=state(numbers, layers))
+        [f] = got.found("STA-001")
+        assert got.ended and right.ended and not right.found("STA-001")
+        seen.add((f.severity, got.files == right.files))
+    assert (Severity.WARNING, False) not in seen and (Severity.ERROR, False) in seen
+    assert kind == "Soil" or (Severity.WARNING, True) in seen
+
+
+# ------------------------------------------------------------------ VEG-007: canopy gaps
+def test_a_canopy_gap_needs_an_overstory(quick):
+    """DHSVM drops the gap of a cell whose vegetation has none, and does not say so."""
+    def prepare(diameter: float, first: int = 1) -> Callable[[Path], None]:
+        def write(work: Path) -> None:
+            COLD(work)
+            open_the_canopy(work, diameter)
+            gaps = np.fromfile(work / "input" / "gap.bin", "<f4").reshape(NROWS, NCOLS)
+            gaps[:, :first] = 0
+            gaps.tofile(work / "input" / "gap.bin")
+            classes = np.ones((NROWS, NCOLS), "u1")
+            classes[4:8, 1] = 2  # grass in the first of the three columns with a gap
+            classes.tofile(work / "input" / "veg.bin")
+        return write
+
+    none, all_, forest = (quick(prepare=write) for write in (prepare(0), prepare(20),
+                                                             prepare(20, first=2)))
+    assert none.ended and all_.ended and all_.files == forest.files != none.files
+    [r] = [r for r in all_.report.results if r.rule.id == "DHSVM-VEG-007"]
+    assert r.metrics["without_overstory"] == 4 and r.metrics["cells_with_a_gap"] == 8
 
 
 # ------------------------------------------------------------------ RUN-001: paths
@@ -571,7 +735,7 @@ def test_a_second_run_adds_to_the_saturation_extent(dhsvm_bin, short_tmp):
     assert second.pop("saturation_extent.txt") == 2 * extent and second == first
     assert extent.count(b"\n") == STEPS
     [r] = dhsvm.check(path, short_tmp, rules=["RUN-003"]).results
-    assert f"has {2 * STEPS} lines of an earlier run, from 10/01/1970-00 to 10/08/1970-00" in \
+    assert f"has {2 * STEPS} lines of 2 earlier runs, from 10/01/1970-00 to 10/08/1970-00" in \
         r.findings[0].message
 
 

@@ -27,8 +27,7 @@ from wader.core.rules import (
 from wader.models.dhsvm.case import DhsvmCase
 from wader.models.dhsvm.config import c_float, c_int
 from wader.models.dhsvm.entries import default
-from wader.models.dhsvm.io import MapReadError, read_bin_map
-from wader.models.dhsvm.maps import F4
+from wader.models.dhsvm.maps import constant_in_basin
 from wader.models.dhsvm.met import deg2utm
 from wader.models.dhsvm.rules.table import EXIT_51, joined, missing, span, text
 
@@ -48,7 +47,8 @@ CFG_005 = RuleInfo(
         "(L1, or L2 if the number is only unlikely). With the least albedo of melting snow in "
         "percent the snow of Chiwawa hardly melts, and DHSVM ends as after a run that went well. "
         "The rule also asks whether the centre of the basin, from which DHSVM has its sun, lies on "
-        "the grid, and whether the basin mask holds the value that means 'outside'. The rules on "
+        "the grid, and whether the basin mask holds the value that means 'outside', and another "
+        "one: DHSVM also runs without a single basin cell. The rules on "
         "the clock (DHSVM-CFG-001) and on the weather (DHSVM-MET-003) have the other numbers of "
         "these sections. `Snow LAI Multiplier` has to be there, and has no effect."
     ),
@@ -104,10 +104,12 @@ CFG_005 = RuleInfo(
             "A cell belongs to the basin if its value in the mask is not Outside Basin Value, of "
             "which DHSVM keeps 8 bits. With a value that the mask does not hold it computes the "
             "whole grid. Chiwawa stops then, exit status 255, because the soil depth outside its "
-            "basin is -9999.",
+            "basin is -9999. If all cells hold it, DHSVM ends with exit status 0 and a water "
+            "balance of NaN.",
             Status.VERIFIED_EXPERIMENT,
             SRC + "settings.h:27; GetInit.c:383-399; "
-            + RUNS + "test_an_outside_value_that_the_mask_does_not_hold, "
+            + RUNS + "test_a_mask_without_a_basin, "
+            "::test_an_outside_value_that_the_mask_does_not_hold, "
             "::test_dhsvm_and_the_mutants_of_the_input[outside-value-not-in-mask] (2026-12-27)",
         ),
         Evidence(
@@ -281,12 +283,8 @@ def _values_of(case: DhsvmCase, k: Constant) -> tuple[list[float], Finding | Non
         # an entry with a default may be missing, but not empty (GetInit.c:59-76)
         default = case.config.entry("CONSTANTS", k.key) is None and default_of(k.key)
         return ([] if value is None else [value]), None if default else problem
-    try:
-        g = case.grid
-        cells = read_bin_map(case.path("CONSTANTS", k.key), g.nrows, g.ncols, F4).data[case.mask]
-    except (InputProblem, NotApplicable, MapReadError):
-        return [], None  # DHSVM-MAP-001 has the map
-    if not cells.size:
+    cells = constant_in_basin(case, k.key)
+    if cells is None or not cells.size:
         return [], None
     return [float(cells.min()), float(cells.max())], None
 
@@ -407,7 +405,11 @@ def _outside(case: DhsvmCase) -> Iterator[Finding]:
         values = sorted(int(v) for v in np.unique(case.mask_values))
     except (InputProblem, NotApplicable):
         return
-    if kept not in values and len(values) > 1:
+    if values == [kept]:
+        yield _issue(f"{said} is the value of every cell of the basin mask, so there is no basin. "
+                     "DHSVM runs to the end with exit status 0, and its water balance is NaN", key,
+                     "L1")
+    elif kept not in values and len(values) > 1:
         has = ", ".join(map(str, values[:6])) + (" and more" if len(values) > 6 else "")
         yield _issue(f"{said} does not occur in the basin mask, which holds {has}. DHSVM takes "
                      "every cell of the grid for basin", key, "L1")

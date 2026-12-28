@@ -9,6 +9,7 @@ from __future__ import annotations
 import math
 import os
 from datetime import datetime
+from itertools import pairwise
 
 import numpy as np
 
@@ -144,6 +145,12 @@ RUN_003 = RuleInfo(
             "::test_dhsvm_and_the_mutants_of_the_input[used-output-directory] (2026-12-27)",
         ),
         Evidence(
+            "It has happened to PNNL. The output that comes with its Lawler case has three such "
+            "files, with 10, 8 and 9 runs one after the other, and not all of them alike.",
+            Status.VERIFIED_EXPERIMENT,
+            "tests/test_lawler.py::test_pnnl_ships_an_output_file_with_several_runs (2026-12-27)",
+        ),
+        Evidence(
             "If the file cannot be written DHSVM prints 'Cannot open saturation extent output "
             "file.' and ends with exit status 0, without 'END OF MODEL RUN'.",
             Status.VERIFIED_EXPERIMENT,
@@ -175,11 +182,15 @@ def check_run_003(case: DhsvmCase, params: dict) -> CheckOutput:
                          if line.split()) if d]
     if not dates:
         return CheckOutput(f"{shown} is empty")
-    return CheckOutput(f"{shown} has the lines of an earlier run", [Finding(
+    runs = 1 + sum(late <= early for early, late in pairwise(dates))
+    old, all_ = ("an earlier run", "both runs") if runs == 1 else (f"{runs} earlier runs",
+                                                                    f"{runs + 1} runs")
+    return CheckOutput(f"{shown} has the lines of {old}", [Finding(
         RUN_003.id, Severity.WARNING,
-        f"{shown} has {len(dates):,} lines of an earlier run, from {show(min(dates))} to "
+        f"{shown} has {len(dates):,} lines of {old}, from {show(min(dates))} to "
         f"{show(max(dates))}. DHSVM writes its other files anew, but adds to this one, so it will "
-        "hold both runs", where={"file": shown}, values={"lines": len(dates)}, level="L1")])
+        f"hold {all_}", where={"file": shown}, values={"lines": len(dates), "runs": runs},
+        level="L1")])
 
 
 # ------------------------------------------------------------------ RUN-004

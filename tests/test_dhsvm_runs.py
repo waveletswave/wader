@@ -198,11 +198,13 @@ STOPS = {
 KEEP_OUTPUT = {"missing-output-dir"}  # mutants of the Output Directory entry itself
 FORCING_MUTATIONS = {  # test_dhsvm_forcing.py runs DHSVM on these
     "stations-beside-the-grid", "stray-forcing-file", "rain-in-mm", "temperature-in-kelvin",
-    "gap-in-forcing", "finer-forcing", "lapse-rate-sign", "meridian-of-utc", "end-before-start"}
+    "gap-in-forcing", "finer-forcing", "lapse-rate-sign", "meridian-of-utc", "end-before-start",
+    "nodata-in-dem"}
 INPUT_MUTATIONS = {  # and test_dhsvm_input.py on these
     "misspelt-entry", "entry-in-wrong-section", "option-in-lower-case", "gaps-without-light",
     "albedo-in-percent", "outside-value-not-in-mask", "long-output-path",
     "used-output-directory", "state-off-the-steps", "map-that-stays-empty"}
+LAWLER_MUTATIONS = {"gap-wider-than-its-cell"}  # and test_lawler.py: Chiwawa has no canopy gaps
 
 
 @pytest.mark.parametrize("mutation", sorted(STOPS))
@@ -1133,7 +1135,8 @@ def test_every_mutation_has_a_dhsvm_experiment():
             "missing-soil-layer", "nan-soil-depth", "soil-depth-cm", "deep-cut",
             "cover-in-percent", "vpd-in-kpa", "lai-from-october", "cumulative-root-fractions",
             "glacier-class", "canopy-height-cm", "pit-in-dem"}
-    assert runs | set(STOPS) | FORCING_MUTATIONS | INPUT_MUTATIONS == set(MUTATIONS)
+    assert (runs | set(STOPS) | FORCING_MUTATIONS | INPUT_MUTATIONS | LAWLER_MUTATIONS
+            == set(MUTATIONS))
 
 
 # ====================================================================================

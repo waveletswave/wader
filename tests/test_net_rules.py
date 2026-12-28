@@ -8,11 +8,10 @@ import numpy as np
 import pytest
 from conftest import (
     DOWN,
-    GRIDDED_ONLY,
     ORDER,
+    PREPARE,
     REPO,
     SEGMENTS,
-    grid_the_forcing,
     make_synthetic_case,
     map_text,
     network_text,
@@ -49,8 +48,7 @@ def test_clean_case_passes_every_rule(synthetic):
 )
 def test_rule_catches_its_mutations(synthetic, tmp_path, rule_id, mutation):
     path, work = synthetic
-    if mutation in GRIDDED_ONLY:
-        grid_the_forcing(work)
+    PREPARE.get(mutation, lambda work: None)(work)
     case = DhsvmCase(path, work)
     mutated_input, _ = mutate_case(case, mutation, tmp_path / "mut",
                                    SYNTHETIC_PARAMS.get(mutation))
@@ -127,6 +125,21 @@ def test_negative_outlet_naming_no_segment_is_an_error(tmp_path):
     res = dhsvm.check(path, tmp_path, rules=["NET-013"]).results[0]
     assert res.outcome == Outcome.FAIL
     assert res.findings[0].severity == Severity.ERROR and res.findings[0].values["read_as"] == 9
+
+
+@pytest.mark.parametrize("rule", ["NET-004", "NET-005"])
+def test_a_network_without_a_link_to_test(tmp_path, rule):
+    """Every segment is an outlet; then one of two segments of a link has no record in the map."""
+    path = make_synthetic_case(tmp_path, dict.fromkeys(DOWN), ORDER)
+    res = dhsvm.check(path, tmp_path, rules=[rule]).results[0]
+    assert res.outcome == Outcome.PASS and res.summary == "no segment flows into another one"
+    make_synthetic_case(tmp_path, dict.fromkeys(DOWN) | {1: 3}, ORDER)
+    stream_map = tmp_path / "input" / "stream.map.dat"
+    stream_map.write_text("".join(line for line in stream_map.read_text().splitlines(keepends=True)
+                                  if line.split()[2:3] != ["1"]))
+    res = dhsvm.check(path, tmp_path, rules=[rule]).results[0]
+    assert res.outcome == Outcome.PASS and res.summary == "none of the 1 link could be tested"
+    assert res.metrics["links"] == 0 and res.metrics["not_evaluated"] == 1
 
 
 def test_network_without_an_outlet(tmp_path):

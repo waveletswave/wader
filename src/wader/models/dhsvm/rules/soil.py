@@ -355,8 +355,8 @@ def check_soil_002(case: DhsvmCase, params: dict) -> CheckOutput:
                    "not match")
     else:
         numbers = sorted({layers[s - 1] for s in pairs[:, 0].tolist()})
-        summary = (f"{total} basin cells: as many soil layers as root zones everywhere "
-                   f"({', '.join(map(str, numbers))})")
+        summary = (f"{total} basin cell{'s' * (total != 1)}: as many soil layers as root zones "
+                   f"everywhere ({', '.join(map(str, numbers))})")
     return CheckOutput(summary=summary, findings=findings,
                        metrics={"tested_cells": total, "cells_that_do_not_match": wrong,
                                 "combinations": len(pairs)})
@@ -415,7 +415,7 @@ def check_soil_003(case: DhsvmCase, params: dict) -> CheckOutput:
     basin, depth = case.mask, case.soil_depth
     n = int(basin.sum())
     if not n:
-        raise NotApplicable("the mask has no basin cell")
+        raise NotApplicable("the mask has no basin cell (see DHSVM-CFG-005)")
     finite = np.isfinite(depth)
     missing, deep = basin & ~finite, basin & finite & (depth > limit)
     known = depth[basin & finite]
@@ -442,7 +442,7 @@ def check_soil_003(case: DhsvmCase, params: dict) -> CheckOutput:
     span = (f"{float(known.min()):.3g} to {float(known.max()):.3g} m, median {median:.3g} m"
             if known.size else "no cell has a depth")
     return CheckOutput(
-        summary=f"{n} basin cells: {span}"
+        summary=f"{n} basin cell{'s' * (n != 1)}: {span}"
                 + (f"; {int(missing.sum())} without a depth" if missing.any() else ""),
         findings=findings,
         metrics={"basin_cells": n, "cells_without_depth": int(missing.sum()),

@@ -18,7 +18,7 @@ relies on, with a source location in
 that behaviour was verified in the source, verified by running DHSVM, reported
 by others, or not yet verified.
 
-Status: pre-alpha. Thirty-seven rules so far, for the entries, options and constants of the INPUT
+Status: pre-alpha. Thirty-eight rules so far, for the entries, options and constants of the INPUT
 file, the stream network files, the binary maps, the soil, the vegetation, the weather, the clock
 and the period, the model state and the output; see below.
 
@@ -48,17 +48,17 @@ Exit codes: 0 no error findings, 1 error findings (`--strict`: warnings too),
 
 | ID | What it checks | Level | Caught mutations |
 |---|---|---|---|
-| DHSVM-CFG-001 | The clock of the forcing and `Time Zone Meridian` agree with the sun: the shortwave lies around noon at the centre of the basin, in every month. DHSVM takes a stamp for the start of its time step and sets the shortwave to 0 where its own sun is down | L0/L1 | `meridian-of-utc` |
+| DHSVM-CFG-001 | The clock of the forcing and `Time Zone Meridian` agree with the sun: the shortwave lies around noon at the centre of the basin, in every month, and does not jump from one day to the next. DHSVM takes a stamp for the start of its time step and sets the shortwave to 0 where its own sun is down | L0/L1 | `meridian-of-utc` |
 | DHSVM-CFG-002 | The time step divides the day, `Model Start` is the start of a step, and `Model End` does not lie before it: then DHSVM computes no step and ends as after a run | L0/L1 | `end-before-start` |
 | DHSVM-CFG-003 | DHSVM reads every entry of the INPUT. It asks for its entries by section and name and never looks at the others, so an entry that is misspelt, stands in another section, or belongs to an older DHSVM has no effect. For some, such as `Routing Neighbors`, DHSVM then takes a value of its own and does not say so | L0/L1 | `misspelt-entry`, `entry-in-wrong-section` |
 | DHSVM-CFG-004 | DHSVM knows the value of every option, and the options go together and have the entries and files that they need. Maps with swapped bytes, a road network and `Snotel` do not work in this version of DHSVM at all | L0/L1 | `option-in-lower-case`, `gaps-without-light` |
-| DHSVM-CFG-005 | The numbers of `[AREA]` and `[CONSTANTS]` are there, possible, and in DHSVM's units: shares of 1 and metres, not percent and millimetres. The centre of the basin lies on the grid, and the basin mask holds the `Outside Basin Value` | L0/L1/L2 | `albedo-in-percent`, `outside-value-not-in-mask` |
+| DHSVM-CFG-005 | The numbers of `[AREA]` and `[CONSTANTS]` are there, possible, and in DHSVM's units: shares of 1 and metres, not percent and millimetres. The centre of the basin lies on the grid, and the basin mask holds the `Outside Basin Value` and another one | L0/L1/L2 | `albedo-in-percent`, `outside-value-not-in-mask` |
 | DHSVM-MAP-001 | Every binary map DHSVM reads exists and holds exactly rows x columns x data sets values of its number type. A short file stops DHSVM; a long one is read without a message, as different numbers | L0/L1 | `truncate-map`, `float64-dem` |
 | DHSVM-MAP-002 | Every cell of the grid has a class of the vegetation table and one of the soil table. In the basin any other number stops DHSVM. It also looks up the cells outside the basin: a map that holds 0 there makes it read memory outside the table | L0/L1 | `nodata-veg`, `nodata-soil`, `unknown-veg-class`, `unknown-soil-class` |
 | DHSVM-MAP-003 | In every basin cell the soil is deeper than the total root depth of the cell's vegetation class; otherwise DHSVM stops before it reads the network | L0 | `shallow-soil` |
 | DHSVM-MET-001 | DHSVM finds its weather stations, or the files of its gridded forcing, and uses all of them. It leaves out stations beside the grid without a warning, and runs without any weather if none is left | L0/L1/L2 | `stations-beside-the-grid`, `stray-forcing-file` |
 | DHSVM-MET-002 | The numbers of the forcing are in DHSVM's units (degC, m/s, %, W/m2, metres per time step), and none is a mark for missing data. DHSVM tests almost none of them | L0/L1/L2 | `rain-in-mm`, `temperature-in-kelvin` |
-| DHSVM-MET-003 | Elevation turns the forcing into plausible weather in every basin cell: the station elevations, both lapse rates, the precipitation multiplier, and the temperatures that divide snow from rain | L0/L1/L2 | `lapse-rate-sign` |
+| DHSVM-MET-003 | Elevation turns the forcing into plausible weather in every basin cell: the DEM, which has to have an elevation there, the station elevations, both lapse rates, and, as numbers or as maps, the precipitation multiplier and the temperatures that divide snow from rain | L0/L1/L2 | `lapse-rate-sign`, `nodata-in-dem` |
 | DHSVM-MET-004 | Every time step finds its record in every station file, otherwise DHSVM stops; and no record is passed over, which it does without a message | L0/L1 | `gap-in-forcing`, `finer-forcing` |
 | DHSVM-NET-001 | DHSVM accepts every stream network record: readable fields; ID and order of at least 1; slope and length above 0; IDs unique and at most 65535 | L0/L1 | `zero-slope` |
 | DHSVM-NET-003 | Every positive outlet ID names a segment; the links form no cycle; some segment leaves the network | L0/L1 | `dangling-outlet`, `cycle` |
@@ -78,13 +78,14 @@ Exit codes: 0 no error findings, 1 error findings (`--strict`: warnings too),
 | DHSVM-SOIL-001 | DHSVM accepts the soil table: every entry is there, with one number per layer, and porosity >= field capacity >= wilting point. The porosity is not equal to the field capacity, no value is impossible, and the values are plausible in the units DHSVM wants (m/s, m, kg/m3, Brooks-Corey lambda) | L0/L1/L2 | `field-capacity-above-porosity`, `porosity-at-field-capacity`, `soil-table-units` |
 | DHSVM-SOIL-002 | Every cell's soil class has as many layers as its vegetation class has root zones. DHSVM does not compare the two | L1 | `extra-soil-layer`, `missing-soil-layer` |
 | DHSVM-SOIL-003 | Every basin cell has a soil depth (no NaN, which DHSVM accepts), and it is a plausible number of metres | L1/L2 | `nan-soil-depth`, `soil-depth-cm` |
-| DHSVM-STA-001 | The interception, snow and soil state files that DHSVM restores at start-up exist under the names it builds and hold exactly the data sets it reads for the setup's canopy and soil layers. A short file stops DHSVM; a long one is read without a message, with variables taken from the wrong data sets | L0/L1 | `truncate-state`, `state-extra-layer` |
+| DHSVM-STA-001 | The interception, snow and soil state files that DHSVM restores at start-up exist under the names it builds and hold exactly the data sets it reads for the setup's canopy and soil layers. A short file stops DHSVM; a long one is read without a message, with variables taken from the wrong data sets (a warning if these hold the same numbers) | L0/L1 | `truncate-state`, `state-extra-layer` |
 | DHSVM-VEG-001 | DHSVM accepts the vegetation table: every entry that it reads for the class's canopy layers and the radiation scheme is there, with one number per canopy layer, root zone or month. No fraction is above 1, nothing that DHSVM divides by is 0, no minimum resistance is above the maximum, and the values are plausible in the units DHSVM wants (Pa, m) | L0/L1/L2 | `cover-in-percent`, `vpd-in-kpa` |
 | DHSVM-VEG-002 | The overstory has leaf area in every month, otherwise DHSVM stops; the leaf areas are plausible, and highest in the growing season: DHSVM reads January first | L0/L1/L2 | `leafless-overstory`, `lai-from-october` |
 | DHSVM-VEG-003 | The root fractions of every canopy layer add up to 1. DHSVM does not test that, and multiplies the transpiration by the sum | L1 | `cumulative-root-fractions` |
 | DHSVM-VEG-004 | No basin cell has a vegetation class whose name begins with "Glacier", unless the basin has glaciers: DHSVM puts 5 m of snow water into such cells | L1 | `glacier-class` |
 | DHSVM-VEG-005 | If a vegetation class has impervious area, the routing file exists, lists every basin cell row by row, and sends the runoff to cells with a channel | L0/L1 | `impervious-without-file` |
 | DHSVM-VEG-006 | The canopy fits the wind profile: the trunk space ends above the understory, otherwise DHSVM stops; every height is above 0; and the wind reference height is above the canopy | L0/L1/L2 | `canopy-height-cm` |
+| DHSVM-VEG-007 | With `Canopy Gapping`, every gap fits into its cell, and the gap map holds diameters in metres. DHSVM crashes on a larger one. A map of ones and zeros gives gaps of 1 m, which do next to nothing | L1/L2 | `gap-wider-than-its-cell` |
 
 Levels: L0 = DHSVM stops with an error; L1 = DHSVM accepts the input but results
 are wrong, the input is silently changed, or the run crashes; L2 = physical
@@ -95,7 +96,7 @@ What wader adds lies mostly in L1. Each line below was reproduced by running
 DHSVM `e6f333d` on the Chiwawa case with one thing changed
 (`tests/test_dhsvm_runs.py`, `tests/test_dhsvm_forcing.py` and
 `tests/test_dhsvm_input.py`; the last runs DHSVM on the small synthetic case of
-the unit tests as well):
+the unit tests as well, and `tests/test_lawler.py` on PNNL's Lawler case):
 
 | Input | DHSVM | wader |
 |---|---|---|
@@ -128,6 +129,8 @@ the unit tests as well):
 | The precipitation is in millimetres | exit 0, same warnings; 1,000 times the rain | MET-002 |
 | The relative humidity is a share from 0 to 1 | exit 0, same warnings. In a run over one year, made by hand, the outlet has 5% less flow, and 13% less from November to March | MET-002 |
 | `Precipitation Multiplier Map` is 1, for no change | exit 0, same warnings; DHSVM multiplies by 1 plus this number for each metre above the lowest cell, so 1.4 mm of rain become over a metre | MET-003 |
+| The Lawler case has its `Snow Threshold` as a map, and the map holds -9999, a mark for missing data | exit 0, same warnings; a winter without snow, where 142 mm of snow water were | MET-003 |
+| One basin cell of the DEM holds -9999, a mark for missing data | exit 0, same warnings; the air over that cell is 72 degC warmer, and the outlet of the first five days does not show it. With nan DHSVM stops at the first time step with an unrelated error 47 | MET-003 |
 | The elevations of the weather stations are 0 | exit 0, same warnings. In a run over one year, made by hand, the outlet has 22% less flow, and 31% less from November to March | MET-003 |
 | The forcing has a record for each hour, and the time step is three hours | exit 0, same warnings; DHSVM uses every third record, so a third of the rain is left. In a run over one year, made by hand, the outlet loses 72% of its flow | MET-004 |
 | `Time Zone Meridian` is 0, and the stamps of the forcing are in local time | exit 0, same warnings; DHSVM sets 19% of the shortwave to 0, because its sun is down then. In a run over one year, made by hand, the outlet has 4% less flow, and 7% less from November to March | CFG-001 |
@@ -139,6 +142,8 @@ the unit tests as well):
 | The least albedo of melting snow is in percent, 30 for 0.3 | exit 0, same warnings. In a run over one year, made by hand, the snow hardly melts: 1,437 mm of snow water are left at the end instead of 138 mm, and the outlet loses 96% of its flow | CFG-005 |
 | `Rain LAI Multiplier` is in millimetres, 0.1 for 0.0001 m | exit 0, same warnings. In a run over one year, made by hand, the outlet has 1% less flow, and 17% less from November to March | CFG-005 |
 | `Center Latitude` and `Center Longitude` are the wrong way round | exit 0; DHSVM has no sun, and no shortwave reaches the ground | CFG-001 |
+| Every cell of the basin mask holds the `Outside Basin Value` | exit 0, "END OF MODEL RUN", and a water balance of NaN | CFG-005 |
+| A gap in the canopy of the Lawler case is larger than its cell, as with a diameter in feet | a crash without a message: DHSVM has no text for its error 72 | VEG-007 |
 | `Output Directory` has 79 characters or more | a crash ("buffer overflow detected") that names no path. Built without guards, DHSVM goes on with damaged memory | RUN-001 |
 | `Output Directory` lacks its final `/` | exit 0; the output is written next to the directory, as `outputStreamflow.Only` and so on | RUN-002 |
 | `Output Directory` holds an earlier run | exit 0; every file is written anew, but `saturation_extent.txt` holds both runs | RUN-003 |
@@ -166,18 +171,32 @@ of it, under the name `Precipitation Multiplier Map`, and takes 0 without one.
 Whoever takes the INPUT as a template has a multiplier that does nothing. Under
 its new name it gives the outlet 11.1% more flow over a year.
 
-PNNL's Lawler test case, which is not part of wader's tests, has two clocks in
-its forcing. Until 02/16/2008 its numbers come in pairs, as from hourly data,
-and the light comes 91 minutes later than the sun; after that it comes 13
-minutes later. CFG-001 compares the months and reports it. With the first part
-an hour and a half earlier the forest opening has up to 26 mm less snow water.
-
 The soil state that comes with the case shows what NET-014 is about. It holds
 57.9 mm of water on the ground, up to 433 m deep, and all but a thousandth of it
 stands in 34 cells. These are, cell for cell, the ones in which water ends with
 four routing neighbours, so the state was most likely made with four. The INPUT
 asks for eight. Most of this water then runs off in the first five days, and it
 is most of the outlet flow of the first month.
+
+The Lawler test case is one basin cell in Idaho over a winter: a forest, a gap
+in it, and an opening. DHSVM `e6f333d` gives the output that PNNL ships with it,
+number for number, but for one column that an older DHSVM wrote in another unit
+(`cases/lawler/run.py`). wader reports three things in it:
+
+- Its forcing has three clocks (CFG-001). Until 02/16/2008 its numbers come in
+  pairs, as from hourly data, and the light comes 73 to 102 minutes later than
+  the sun. The measurements after that go by the clock on the wall. The light
+  comes 35 minutes early until 03/09/2008, when daylight saving time began, and
+  22 to 27 minutes late from then on. With one clock for all three parts the
+  opening has up to 26 mm less snow water.
+- Its interception states are written for two canopy layers, and it has one or
+  none (STA-001). This is a warning, because all numbers in them are 0: DHSVM
+  gives the same output with states of the right size.
+- Its INPUT files name output directories that the repository does not contain
+  (RUN-002).
+
+The output that comes with it shows what RUN-003 is about: its three
+`saturation_extent.txt` hold 10, 8 and 9 runs, one after the other.
 
 ## Reference cases and data
 
@@ -190,6 +209,8 @@ cache (`${WADER_CACHE:-~/.cache/wader}`):
 scripts/build_dhsvm.sh                 # serial DHSVM at e6f333d -> ~/.cache/wader/dhsvm/e6f333d/bin/DHSVM
 python cases/chiwawa/fetch.py          # TestCase/Chiwawa, only the forcing files DHSVM uses
 python cases/chiwawa/run.py            # run DHSVM on Chiwawa for one month
+python cases/lawler/fetch.py           # TestCase/Lawler, 6 MB
+python cases/lawler/run.py             # run DHSVM on Lawler and compare with PNNL's output
 ```
 
 ## Demo: a reversed network that DHSVM runs and wader catches
@@ -223,7 +244,7 @@ hydrograph is unaffected. Two one-month runs that differ only in that field
 
 ```bash
 pytest                                  # unit tests (synthetic cases)
-WADER_REQUIRE_CASES=1 pytest            # also require the Chiwawa case and DHSVM
+WADER_REQUIRE_CASES=1 pytest            # also require both reference cases and DHSVM
 ruff check .
 ```
 

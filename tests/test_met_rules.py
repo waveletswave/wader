@@ -9,6 +9,8 @@ from datetime import timedelta
 import numpy as np
 import pytest
 from conftest import (
+    NCOLS,
+    NROWS,
     POINTS,
     START,
     STATIONS,
@@ -19,6 +21,7 @@ from conftest import (
     station_entries,
     station_places,
     synthetic_dem,
+    synthetic_mask,
     write_records,
 )
 
@@ -469,14 +472,31 @@ def test_a_plausible_elevation(work):
     ("Precipitation_Lapse_Rate", "x", ERROR, "L0", "Precipitation Lapse Rate = 'x' is not a num"),
     ("Precipitation_Multiplier_Map", "1", ERROR, "L1", "multiplies precipitation by up to 7"),
     ("Precipitation_Multiplier_Map", "-0.1", ERROR, "L1", "and 0 for no change"),
-    ("Snow_Threshold", "273.6", ERROR, "L1", "DHSVM wants degC. All precipitation below 273.6 d"),
+    ("Precipitation_Multiplier_Map", "-9998", ERROR, "L1", "without any precipitation: DHSVM se"),
+    ("Precipitation_Multiplier_Map", "-9999", ERROR, "L0", "stops ('No valid input of precipita"),
+    ("Precipitation_Multiplier_Map", "nan", ERROR, "L0", "not above -9999 for none and stops"),
+    ("Precipitation_Multiplier_Map", "inf", ERROR, "L1", "= inf is not finite, and so is the p"),
+    ("Snow_Threshold", "273.6", ERROR, "L1", "Even at 10 degC 96% of the precipitation is snow"),
     ("Snow_Threshold", "-40", ERROR, "L1", "Precipitation stays rain down to -40 degC"),
+    ("Rain_Threshold", "-9999", ERROR, "L1", "At -10 degC only 0.11% of the precipitation is sn"),
     ("Rain_Threshold", "1.5", WARNING, "L1", "DHSVM then divides snow from rain at 0.5 degC alo"),
 ])
 def test_entries_that_give_other_weather(work, key, text, severity, level, words):
     edit(work, "CONSTANTS", **{key: text})
     got = only(check(work, "MET-003"))
     assert got[:2] == (severity, level) and words in got[2]
+
+
+def test_a_lapse_rate_of_0_and_the_air_pressure(work):
+    """No remark on the low hills of the synthetic case, one on a basin 2,000 m higher."""
+    edit(work, "CONSTANTS", Temperature_Lapse_Rate="0")
+    assert not check(work, "MET-003").findings
+    (synthetic_dem() + 2000).tofile(work / "input" / "dem.bin")
+    stations(work, {n: (a, b, z + 2000) for n, (a, b, z) in station_places().items()})
+    severity, level, message = only(check(work, "MET-003"))
+    assert (severity, level) == (Severity.INFO, "L2")
+    assert "takes that of sea level now. At 2,175 m, the highest basin cell, that is 30% too much" \
+        in message
 
 
 @pytest.mark.parametrize(("key", "text"), [
@@ -488,6 +508,43 @@ def test_entries_that_give_other_weather(work, key, text, severity, level, words
 def test_entries_that_give_plausible_weather(work, key, text):
     edit(work, "CONSTANTS", **{key: text})
     assert not check(work, "MET-003").findings
+
+
+@pytest.mark.parametrize(("key", "usual", "odd", "severity", "words"), [
+    ("Snow_Threshold", 0.5, -9999, ERROR, "Rain Threshold = -0.5, Snow Threshold = -9999: DHSVM"),
+    ("Snow_Threshold", 0.5, 273.65, ERROR, "96% of the precipitation is snow"),
+    ("Snow_Threshold", 0.5, np.nan, ERROR, "Snow Threshold = nan: DHSVM takes them, but no te"),
+    ("Snow_Threshold", 0.5, -1.0, WARNING, "divides snow from rain at -1 degC alone"),
+    ("Rain_Threshold", -0.5, -9999, ERROR, "Rain Threshold = -9999, Snow Threshold = 0.5: DHSV"),
+    ("Precipitation_Multiplier_Map", 0.0, -9999, ERROR, "sets a result below 0 to 0"),
+    ("Precipitation_Multiplier_Map", 0.0, np.nan, ERROR, "a map with nan in the basin, is not"),
+    ("Precipitation_Multiplier_Map", 0.0, 1.0, ERROR, "a map with 0 to 1 in the basin, multiplies"),
+])
+def test_a_map_counts_in_the_cells_of_the_basin(work, key, usual, odd, severity, words):
+    edit(work, "CONSTANTS", **{key: "input/constant.bin"})
+    cells = np.full((NROWS, NCOLS), usual, "<f4")
+    cells[synthetic_mask() == 0] = odd
+    path = work / "input" / "constant.bin"
+    cells.tofile(path)
+    assert not check(work, "MET-003").findings
+    cells[4:6, 3] = odd
+    cells.tofile(path)
+    got = only(check(work, "MET-003"))
+    assert got[:2] == (severity, "L1") and words in got[2]
+    if "Threshold" in key:
+        assert got[2].startswith(f"in 2 of {(synthetic_mask() != 0).sum()} basin cells, ")
+    [f] = check(work, "MET-003").findings
+    assert f.where["entry"] == key.replace("_", " ")
+
+
+def test_a_multiplier_as_a_map_gives_the_factor_of_each_cell(work):
+    edit(work, "CONSTANTS", Precipitation_Multiplier_Map="input/constant.bin")
+    dem, inside = synthetic_dem(), synthetic_mask() != 0
+    height = dem - dem[inside].min()
+    np.where(height > 0, 0.5 / np.maximum(height, 1), 7).astype("<f4").tofile(
+        work / "input" / "constant.bin")  # one half more everywhere but in the lowest cell
+    res = check(work, "MET-003")
+    assert not res.findings and "multiplies precipitation by 1 to 1.5" in res.summary
 
 
 def test_dhsvm_reads_the_lapse_rates_only_with_constant(work):
@@ -518,6 +575,41 @@ def test_station_elevations(work, change, severity, level, words):
     res = check(work, "MET-003", max_elevation_offset_m=100)
     got = only(res)
     assert got[:2] == (severity, level) and (words is None or words in got[2])
+
+
+@pytest.mark.parametrize(("value", "level", "words"), [
+    (-9999, "L1", "the DEM holds -9,999 there, first at row 6, column 2. DHSVM takes it as it is, "
+                  "and moves the temperature of the stations to that height; the water of the cel"),
+    (32767, "L1", "the DEM holds 32,767 there"),
+    (np.nan, "L0", "the DEM holds nan there, first at row 6, column 2. DHSVM gets no temperature"),
+    (-np.inf, "L0", "the DEM holds -inf there"),
+])
+def test_basin_cells_without_an_elevation(work, value, level, words):
+    clean = check(work, "MET-003")
+    dem, path = synthetic_dem(), work / "input" / "dem.bin"
+    dem[6, 2:4] = value
+    dem.tofile(path)
+    res = check(work, "MET-003")
+    severity, found, message = only(res)
+    assert (severity, found) == (ERROR, level) and words in message
+    assert message.startswith(f"2 of {(synthetic_mask() != 0).sum()} basin cells have no elevation")
+    assert res.summary == clean.summary  # the other entries are judged by the other cells
+    dem[:] = value
+    dem.tofile(path)
+    res = check(work, "MET-003")
+    assert only(res)[0] == ERROR and res.summary.startswith("no basin cell has an elevation")
+
+
+def test_a_station_beside_the_basin_where_the_dem_has_no_elevation(work):
+    """Listed stations have their own elevation, and a DEM often holds -9999 outside the basin."""
+    dem = synthetic_dem()
+    dem[synthetic_mask() == 0] = -9999
+    dem.tofile(work / "input" / "dem.bin")
+    places = station_places()
+    north, east, _ = places["Ridge"]
+    places["Ridge"] = (north + 2 * 30, east - 2 * 30, 170.0)  # from row 2, column 2 to the corner
+    stations(work, places)
+    assert not check(work, "MET-003").findings
 
 
 def test_elevations_near_the_dem_pass(work):

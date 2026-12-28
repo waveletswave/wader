@@ -68,10 +68,11 @@ independent of every generator, so that its verdicts can be trusted.
   reject that file, table errors included; NET-003 covers the links. SOIL-001
   and VEG-001 do the same for the soil table and the vegetation table. CFG-002
   owns the period, CFG-001 the place of the sun, MET-001 the stations and
-  whether their files exist, and MET-004 what DHSVM cannot read in them.
-  CFG-004 owns the options and what they need, CFG-005 the grid and the
-  constants, RUN-002 whether the output directory is there, and RUN-004 the
-  rest of [OUTPUT]. CFG-003 says which lines DHSVM does not read as they stand;
+  whether their files exist, MET-003 the elevations, those of the DEM included,
+  and MET-004 what DHSVM cannot read in the station files. CFG-004 owns the
+  options and what they need, CFG-005 the grid and the constants, RUN-002
+  whether the output directory is there, and RUN-004 the rest of [OUTPUT].
+  CFG-003 says which lines DHSVM does not read as they stand;
   an entry that is missing for that reason belongs to its own rule, unless
   DHSVM takes a value of its own and goes on. Do not report the same defect
   from two rules; raise `NotApplicable` and name the rule that owns it.
@@ -79,28 +80,37 @@ independent of every generator, so that its verdicts can be trusted.
   the input ("DHSVM rejects the network (exit 5)", "DHSVM never uses this
   record"). Every mutation states what DHSVM does with the mutant
   (`MutationInfo.dhsvm`), and `tests/test_dhsvm_runs.py`,
-  `tests/test_dhsvm_forcing.py` or `tests/test_dhsvm_input.py` must run DHSVM
-  on it;
+  `tests/test_dhsvm_forcing.py`, `tests/test_dhsvm_input.py` or
+  `tests/test_lawler.py` must run DHSVM on it;
   `test_every_mutation_has_a_dhsvm_experiment` fails otherwise. Reading the
   source is not enough: an experiment corrected the first reading of what
   DHSVM does with map records outside the basin mask.
 - **Tests that need data:** mark them `case_data` (a fetched reference case)
   or `dhsvm` (a DHSVM executable). They skip when the data are missing, unless
   `WADER_REQUIRE_CASES=1` is set. CI sets it, so these tests can never be
-  skipped silently there.
+  skipped silently there. The `lawler` fixture then fetches its case itself.
+- **Two reference cases.** Chiwawa is a real basin; a year of it takes DHSVM
+  minutes. Lawler is a single basin cell with half-hour steps, a network of one
+  segment and maps for the snow parameters, and DHSVM computes its winter in a
+  fraction of a second. A new rule must hold in both, and a new mutation must
+  be caught in both or say why it does not fit (`tests/test_lawler.py` runs all
+  of them). What is true of Chiwawa alone is not yet true of DHSVM setups.
 - **DHSVM computes the synthetic case** of `tests/conftest.py` in a few
   hundredths of a second, so experiments that need no real basin use it
   (`quick` in `tests/test_dhsvm_input.py`). Keep it a case that DHSVM runs and
   that passes every rule.
-- **Findings in the reference case are tested as findings.** Chiwawa as
+- **Findings in the reference cases are tested as findings.** Chiwawa as
   distributed fails DHSVM-NET-013 (its outlet is written as -1), DHSVM-NET-014
   (the water of 147 cells reaches no channel), DHSVM-CFG-001 (its forcing comes
   three hours late), DHSVM-CFG-003 (its INPUT sets a multiplier under a name
   that DHSVM no longer looks up) and DHSVM-RUN-002 (its INPUT names an output
   directory the repository does not contain). `tests/test_chiwawa.py` asserts
   all five, and tests the clean case of those rules on a copy of the INPUT with
-  these things put right. Never create files inside the cached case to make a
-  test pass.
+  these things put right. Lawler as distributed fails DHSVM-CFG-001 (its forcing
+  has three clocks), DHSVM-RUN-002 (again no output directory) and DHSVM-STA-001
+  (states for two canopy layers, all 0: a warning), and `tests/test_lawler.py`
+  does the same. Never create files inside a cached case to make a test pass,
+  other than run directories below its `run/`.
 - **State and output directories need short paths.** DHSVM builds state file
   names in a 128-character buffer (InitModelState.c:57), which leaves 85
   characters for the directory, and 78 are left for the output directory.
@@ -117,6 +127,8 @@ pytest                                   # synthetic unit tests
 scripts/build_dhsvm.sh                   # serial DHSVM, cached
 python cases/chiwawa/fetch.py            # Chiwawa reference case, cached
 python cases/chiwawa/run.py              # one-month DHSVM run
+python cases/lawler/fetch.py             # Lawler reference case, cached
+python cases/lawler/run.py               # DHSVM on it, compared with PNNL's output
 WADER_REQUIRE_CASES=1 pytest             # everything, as in CI
 scripts/demo_reverse_network.sh          # the reversed-network demo
 ```
@@ -155,8 +167,9 @@ src/wader/models/dhsvm/      config.py  INPUT parser (DHSVM semantics), dates
                                         mutate_input.py those of the INPUT and its output
 src/wader/cli.py             wader check | rules | mutate | mutations
 cases/chiwawa/               fetch.py (sparse checkout), run.py (DHSVM run)
+cases/lawler/                the same; run.py compares with the output that PNNL ships
 scripts/                     build_dhsvm.sh, demo_reverse_network.sh
-tests/                       unit tests and conformance tests (Chiwawa and mutations);
+tests/                       unit tests and conformance tests (Chiwawa, Lawler and mutations);
                              dhsvm_directions.c, dhsvm_sun.c, dhsvm_records.c and
                              dhsvm_entries.c call DHSVM's flow directions, its sun and its
                              readers of station files and of the INPUT without the model

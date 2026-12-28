@@ -24,9 +24,10 @@ from pathlib import Path
 
 import numpy as np
 
-from wader.core.rules import NotApplicable
+from wader.core.rules import InputProblem, NotApplicable
 from wader.models.dhsvm.case import DhsvmCase
 from wader.models.dhsvm.config import c_float
+from wader.models.dhsvm.io import MapReadError, read_bin_map
 
 F4 = np.dtype("<f4")  # NC_FLOAT
 U1 = np.dtype("u1")  # NC_BYTE
@@ -68,6 +69,24 @@ _SNOW_PARAMETERS = (
     ("Albedo Melting Min", "InitConstants.c:698-711"),
     ("Fresh Snow Albedo", "InitConstants.c:714-728"),
 )
+
+
+def constant_in_basin(case: DhsvmCase, key: str) -> np.ndarray | None:
+    """A constant that can be a map as DHSVM has it in the cells of the basin: the one number of
+    the INPUT, or for other text the values of the map with that name (InitParameterMaps.c:43-135;
+    InitMetMaps.c:461-482). None if there is no entry, or no such map: DHSVM-MAP-001 has that."""
+    content = case.config.get("CONSTANTS", key) or ""
+    number = c_float(content)
+    if number is not None:
+        with np.errstate(over="ignore"):
+            return np.array([number], dtype=F4)
+    if not content:
+        return None
+    try:
+        g = case.grid
+        return read_bin_map(case.path("CONSTANTS", key), g.nrows, g.ncols, F4).data[case.mask]
+    except (InputProblem, NotApplicable, MapReadError):
+        return None
 
 
 def _months(case: DhsvmCase) -> list[int]:

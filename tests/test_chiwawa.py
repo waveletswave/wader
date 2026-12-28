@@ -350,7 +350,8 @@ def test_run_002_passes_once_the_output_directory_exists(chiwawa_input, chiwawa_
     assert res.outcome == Outcome.PASS and not res.findings
 
 
-@pytest.mark.parametrize("name", [n for n in sorted(MUTATIONS) if n != "negative-outlet"])
+@pytest.mark.parametrize("name", sorted(MUTATIONS.keys() - {
+    "negative-outlet", "gap-wider-than-its-cell"}))  # it has the first, and no canopy gaps
 def test_mutations_are_caught(chiwawa_input, chiwawa_workdir, short_tmp, name):
     case = DhsvmCase(chiwawa_input, chiwawa_workdir)
     if name == "meridian-of-utc":  # with the forcing put right, which the rule reports as well

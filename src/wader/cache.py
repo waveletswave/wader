@@ -21,6 +21,12 @@ def chiwawa_dir(commit: str = DHSVM_COMMIT) -> Path:
     return Path(env).expanduser() if env else cache_root() / "cases" / f"chiwawa-{commit[:7]}"
 
 
+def lawler_dir(commit: str = DHSVM_COMMIT) -> Path:
+    """Default location of the fetched Lawler case (``cases/lawler/fetch.py``)."""
+    env = os.environ.get("WADER_LAWLER")
+    return Path(env).expanduser() if env else cache_root() / "cases" / f"lawler-{commit[:7]}"
+
+
 def dhsvm_executable(commit: str = DHSVM_COMMIT) -> Path | None:
     """``$WADER_DHSVM`` or the binary built by ``scripts/build_dhsvm.sh``, if present."""
     env = os.environ.get("WADER_DHSVM")

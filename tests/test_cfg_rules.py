@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import numpy as np
 import pytest
@@ -15,6 +15,7 @@ from wader.models import dhsvm
 from wader.models.dhsvm.case import DhsvmCase
 from wader.models.dhsvm.config import DhsvmConfig
 from wader.models.dhsvm.mutate import MutationError, mutate_case
+from wader.models.dhsvm.rules.cfg import _on_days
 from wader.models.dhsvm.sun import sun
 
 ERROR, WARNING, INFO = Severity.ERROR, Severity.WARNING, Severity.INFO
@@ -63,7 +64,8 @@ def test_a_clock_that_agrees_with_the_sun(work):
                            "is down for 0.0% of it")
     m = res.metrics
     assert m["dark_share"] == 0 and abs(m["late_hours"]) < 0.05
-    assert m["late_hours_by_month"] == {}  # eight days are too few to tell them apart
+    # eight days are too few to compare months, or the weeks before and after a day
+    assert m["late_hours_by_month"] == m["jumps"] == {}
     assert m["warmest_at"] == pytest.approx(15, abs=0.1)
     assert len(m["stations_late_hours"]) == 3
 
@@ -120,28 +122,80 @@ def test_stamps_in_utc_with_a_local_meridian(work):
                             "end of 1 hour.")
 
 
-def test_stamps_in_daylight_saving_time(work):
-    """An hour late until the end of October 1970, in time after that."""
-    rows = forcing_records(62, 1)
+def hourly(work, end, late):
+    """Hourly weather from 10/01/1970 to a day, by so many hours later as ``late`` says of each
+    day."""
+    rows = forcing_records((end - START).days + 2, 1)
+    numbers = [row[1:] for row in rows]
     for k, row in enumerate(rows):
-        begin = START + timedelta(hours=k)
-        row[0] = f"{begin + timedelta(hours=begin.month == 10):%m/%d/%Y-%H}"
+        row[1:] = numbers[max(k - late(START + timedelta(hours=k)), 0)]
     for name in STATIONS:
         write_records(work / "input" / f"{name.lower()}.txt", rows)
-    edit(work, "TIME", Time_Step=1, Model_Start="10/01/1970-03", Model_End="11/30/1970-00")
+    edit(work, "TIME", Time_Step=1, Model_End=f"{end:%m/%d/%Y}-00")
+
+
+def test_stamps_in_daylight_saving_time(work):
+    """An hour late until the end of October 1970, in time after that."""
+    hourly(work, datetime(1970, 11, 30), lambda day: day.month == 10)
     res = check(work)
     severity, level, message = only(res)
     assert (severity, level) == (WARNING, "L1")
     assert re.search(r"moves against the sun over the basin during the run: in November it comes "
-                     r"\d minutes? (later|earlier), in October 1 hour( \d minutes?)? later\. "
-                     r"Daylight saving time or data from two sources do that", message), message
+                     r"\d minutes? (later|earlier), in October 1 hour( \d minutes?)? later\. It "
+                     r"moves at once, around Sunday 11/01/1970 \((59 minutes|1 hour|1 hour \d "
+                     r"minutes?) earlier\)\. Daylight saving time or data from two sources do "
+                     r"that", message), message
     assert res.metrics["late_hours_by_month"][10] == pytest.approx(1, abs=0.05)
+    assert list(res.metrics["jumps"]) == ["11/01/1970"]
     # the whole run is 30 minutes late, which alone would pass
     assert res.metrics["late_hours"] == pytest.approx(0.5, abs=0.1)
-    assert not check(work, max_drift_hours=1.5).findings
+    assert not check(work, max_drift_hours=1.5, min_jump_hours=1.5).findings
     # ten days of a month say little
     edit(work, "TIME", Model_Start="10/24/1970-00")
     assert set(check(work).metrics["late_hours_by_month"]) == {11}
+
+
+def test_a_clock_that_changes_in_the_middle_of_a_month(work):
+    """The months do not differ by three quarters of an hour then, and the whole run is not that
+    late, so only the days before and after show it."""
+    hourly(work, datetime(1970, 11, 14), lambda day: day >= datetime(1970, 10, 16))
+    res = check(work)
+    severity, _, message = only(res)
+    october, november = (res.metrics["late_hours_by_month"][k] for k in (10, 11))
+    assert severity == WARNING and november - october < 0.75
+    assert ("sun over the basin during the run. It moves at once, around Friday 10/16/1970 (1 "
+            in message)
+    [(day, hours)] = res.metrics["jumps"].items()
+    assert day == "10/16/1970" and hours == pytest.approx(1, abs=0.1)
+    assert not check(work, min_jump_hours=1.5).findings
+
+
+def test_clouds_do_not_look_like_another_clock(work):
+    """On each day clouds take most of the light of the morning or of the afternoon, which moves
+    the light of a day by over an hour. Two weeks at a time they do not matter."""
+    rng = np.random.default_rng(5)
+    rows = forcing_records(62, 1)
+    for day in range(62):
+        cloudy = range(24 * day, 24 * day + 12) if rng.random() < 0.5 else range(
+            24 * day + 12, 24 * day + 24)
+        for k in cloudy:
+            rows[k][4] = f"{0.3 * float(rows[k][4]):.2f}"
+    for name in STATIONS:
+        write_records(work / "input" / f"{name.lower()}.txt", rows)
+    edit(work, "TIME", Time_Step=1, Model_End="11/30/1970-00")
+    res = check(work)
+    assert not res.findings and res.metrics["jumps"] == {}
+
+
+def test_many_changes_of_the_clock_make_a_short_message():
+    days = [(datetime(year, month, 1), hours) for year in (1970, 1971)
+            for month, hours in ((4, 1.0), (11, -1.0))]
+    assert _on_days(days[:1]) == "around Wednesday 04/01/1970 (1 hour later)"
+    assert _on_days(days[:3]) == (
+        "around Wednesday 04/01/1970 (1 hour later), around Sunday 11/01/1970 (1 hour earlier) and "
+        "around Thursday 04/01/1971 (1 hour later)")
+    assert _on_days(days) == ("around Wednesday 04/01/1970 (1 hour later), around Sunday "
+                              "11/01/1970 (1 hour earlier) and 2 more times")
 
 
 @pytest.mark.parametrize("sign", ["120.0", "-240.0"])

@@ -207,6 +207,10 @@ def test_dhsvm_runs_the_mutant(mutation, case, base, dhsvm_bin, short_tmp):
         assert rain == pytest.approx(rain_0 / 3, rel=0.01)
     elif mutation == "lapse-rate-sign":
         assert rain == pytest.approx(rain_0, rel=1e-4) and abs(et / et_0 - 1) > 0.01
+    elif mutation == "nodata-in-dem":  # one cell of 55,046
+        assert m.changes == ["DEM: row 230, column 137 from 1092.27 to -9999 m"]
+        assert got.flow == pytest.approx(base.flow, rel=1e-3)
+        assert rain == pytest.approx(rain_0, rel=1e-3) and abs(et / et_0 - 1) < 1e-3
     else:
         assert mutation == "meridian-of-utc"
         assert (got.light != base.light).any() and abs(et / et_0 - 1) > 0.01

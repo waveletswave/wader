@@ -253,6 +253,20 @@ class Forcing:
         months = self.steps.clock.astype("datetime64[s]").astype("datetime64[M]")
         return months.astype(np.int64) % 12
 
+    @cached_property
+    def daily(self) -> np.ndarray:
+        """The light of all stations on each day of the run, as points on a clock face by the true
+        sun. Filled while the files are read."""
+        return np.zeros(self.steps.clock[-1] // 86400 - self.steps.clock[0] // 86400 + 1,
+                        dtype=complex)
+
+    def by_day(self, light: np.ndarray) -> np.ndarray:
+        """The sums of some light in the first steps for each day of the run, in the same way."""
+        days = self.steps.clock[: len(light)] // 86400 - self.steps.clock[0] // 86400
+        point = light * np.exp(2j * math.pi * self.sun.hour[: len(light)] / 24)
+        x, y = (np.bincount(days, v, len(self.daily)) for v in (point.real, point.imag))
+        return x + 1j * y
+
     def in_months(self, light: np.ndarray) -> np.ndarray:
         """The sums of some light in the first steps, by calendar month: as points on a clock face
         by the true sun, and below them the plain sums."""
@@ -484,6 +498,7 @@ class Forcing:
         face = np.exp(2j * math.pi * self.sun.hour[:n] / 24)
         out.light = complex((light * face).sum())
         out.monthly = self.in_months(light)
+        self.daily += self.by_day(light)
         dark = self.sun.dhsvm[:n] <= 0
         out.dark = float(light[dark].sum())
         out.endless = float(light[dark & self.sun.endless[:n]].sum())

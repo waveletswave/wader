@@ -1,5 +1,6 @@
 """Vegetation rules (DHSVM-VEG-*): the vegetation table, the leaf area and the roots in it,
-glacier classes, impervious area, and the canopy heights against the wind reference height.
+glacier classes, impervious area, the canopy heights against the wind reference height, and the
+gaps in the canopy.
 
 The class numbers of the vegetation map belong to DHSVM-MAP-002, root zones deeper than the
 soil to DHSVM-MAP-003, and root zones without a soil layer to DHSVM-SOIL-002.
@@ -31,6 +32,8 @@ from wader.core.rules import (
 )
 from wader.models.dhsvm.case import DhsvmCase
 from wader.models.dhsvm.config import c_float, c_int, make_key_string
+from wader.models.dhsvm.io import MapReadError, read_bin_map
+from wader.models.dhsvm.maps import F4
 from wader.models.dhsvm.rules.table import (
     CAP,
     EXIT_51,
@@ -967,3 +970,99 @@ def check_veg_006(case: DhsvmCase, params: dict) -> CheckOutput:
                  f"wind reference height {reference:g} m; no canopy to compare it with"),
         findings=findings,
         metrics={"reference_height_m": reference, "canopy_heights_m": sorted(tallest)})
+
+
+# ------------------------------------------------------------------ VEG-007
+GAP_MAP = "Canopy Gap Map File"
+VEG_007 = RuleInfo(
+    id="DHSVM-VEG-007",
+    title="Canopy gaps fit into their cells, and their map holds diameters in metres",
+    level="L1/L2",
+    severity=Severity.ERROR,
+    rationale=(
+        "With Canopy Gapping = TRUE DHSVM reads the diameter of a round gap for each cell, in "
+        "metres, and computes the snow and the water of the gap beside those of the forest around "
+        "it. The area of the gap must not exceed that of the cell. DHSVM tests that in its first "
+        "time step, for an error that it has no text for, and crashes without a word on gaps "
+        "(L1). It takes 1 for a gap of 1 m, so a map that marks the cells with a gap by 1 has "
+        "next to no effect (L2). A number that is not above 0 is no gap, and a cell without an "
+        "overstory has none whatever the map says. Applies with Canopy Gapping = TRUE only."
+    ),
+    evidence=(
+        Evidence(
+            "InitCanopyGapMap reads one 4-byte float for each cell, and sets it to 0 where the "
+            "vegetation class has no overstory. MassEnergyBalance calls ReportError with 72 if "
+            "the area of the gap is above that of the cell. ReportError has texts up to 70.",
+            Status.VERIFIED_SOURCE,
+            SRC + "InitTerrainMaps.c:819-862; MassEnergyBalance.c:120-138; ReportError.c:23-101",
+        ),
+        Evidence(
+            "PNNL's Lawler case has a gap of 60 m in a cell of 90 m. With 101.5 m, 0.999 times "
+            "the area of the cell, DHSVM runs to the end. With 101.6 m, or 197 for 60 m in feet, "
+            "it crashes (SIGSEGV). The gap matters: the snow water reaches 175 mm with 60 m, 233 "
+            "mm with 80 m, and 103 mm without a gap.",
+            Status.VERIFIED_EXPERIMENT,
+            "tests/test_lawler.py::test_the_diameter_of_a_canopy_gap (2026-12-27)",
+        ),
+        Evidence(
+            "With 1 in the map, as in a map of ones and zeros, the snow water of that case is the "
+            "same as without a gap, to 0.1 mm, and -9999 and nan are no gap. In the synthetic case "
+            "of the tests a gap in a cell without an overstory changes no output.",
+            Status.VERIFIED_EXPERIMENT,
+            "tests/test_lawler.py::test_the_diameter_of_a_canopy_gap; "
+            "tests/test_dhsvm_input.py::test_a_canopy_gap_needs_an_overstory (2026-12-27)",
+        ),
+    ),
+    mutations=("gap-wider-than-its-cell",),
+    params={"min_gap_m": 2.0},
+)
+
+
+@register(MODEL, VEG_007)
+def check_veg_007(case: DhsvmCase, params: dict) -> CheckOutput:
+    if not case.flag("Canopy Gapping"):
+        return CheckOutput("the setup has no canopy gaps (Canopy Gapping is not TRUE)")
+    g = case.grid
+    try:
+        diameter = read_bin_map(case.path("VEGETATION", GAP_MAP), g.nrows, g.ncols, F4).data
+    except MapReadError as e:
+        raise NotApplicable(f"{e} (see DHSVM-MAP-001)") from e
+    trees = {t.index for t in case.veg_types
+             if text(case.config, "VEGETATION", f"Overstory Present {t.index}")[:4] == "TRUE"}
+    with np.errstate(invalid="ignore"):
+        gap = case.mask & (diameter > 0)
+    forest = np.isin(case.veg_type, sorted(trees))
+    bare, gap = gap & ~forest, gap & forest
+    most = 2 * math.sqrt(g.cellsize**2 / math.pi)
+    findings = []
+
+    def report(cells: np.ndarray, severity: Severity, level: str, message: str) -> None:
+        """``{}`` in the message stands for the diameters."""
+        if not cells.any():
+            return
+        places, there = np.argwhere(cells), [float(v) for v in diameter[cells]]
+        findings.append(Finding(
+            VEG_007.id, severity,
+            f"{len(places)} of {int((gap | bare).sum())} canopy gaps "
+            f"{message.format(span(there))}; first at row {places[0][0]}, column {places[0][1]}",
+            where={"entry": GAP_MAP, "cells": places[:CAP].tolist()},
+            values={"n_cells": len(places), "min": min(there), "max": max(there)}, level=level))
+
+    wide = gap & (math.pi * (diameter.astype(float) / 2) ** 2 > g.cellsize**2)
+    report(wide, Severity.ERROR, "L1",
+           f"are larger than their cell: {{}} m in diameter, where {most:.2f} m have the area of a "
+           f"cell of {g.cellsize:g} m. DHSVM crashes in its first time step, because it has no "
+           "text for its error 72")
+    report(gap & (diameter < params["min_gap_m"]), Severity.WARNING, "L2",
+           "have a diameter of {} m. DHSVM wants metres: a map with 1 where there is a gap has "
+           "next to no effect")
+    report(bare, Severity.INFO, "L1",
+           "lie in cells whose vegetation has no overstory. DHSVM drops them and does not say so")
+    n = int(gap.sum())
+    return CheckOutput(
+        summary=(f"{n} of {int(case.mask.sum())} basin cells have a canopy gap, of "
+                 f"{span([float(v) for v in diameter[gap]])} m; {most:.2f} m fit into a cell"
+                 if n else "no basin cell has a canopy gap"),
+        findings=findings,
+        metrics={"cells_with_a_gap": n, "without_overstory": int(bare.sum()),
+                 "largest_that_fits_m": most})
