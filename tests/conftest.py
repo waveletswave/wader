@@ -17,6 +17,7 @@ import numpy as np
 import pytest
 
 from wader.cache import chiwawa_dir, dhsvm_executable
+from wader.models.dhsvm.config import DhsvmConfig
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -36,11 +37,13 @@ ORDER = {1: 1, 2: 1, 3: 2, 4: 1, 5: 3, 6: 1}
 LENGTH = {1: 120.0, 2: 170.0, 3: 150.0, 4: 170.0, 5: 210.0, 6: 72.4}
 
 _INPUT = """\
-# Synthetic DHSVM setup for wader tests (only the entries wader reads)
+# Synthetic DHSVM setup for wader tests; DHSVM runs it (tests/test_dhsvm_input.py)
 [OPTIONS]                     # Model options
 Format               = BIN    # BIN, BYTESWAP or NETCDF
 Extent               = BASIN
+Gradient             = TOPOGRAPHY
 Flow Routing         = NETWORK
+Routing Neighbors    = 4
 Sensible Heat Flux   = FALSE
 Infiltration         = STATIC
 Gridded Met data     = FALSE
@@ -48,7 +51,14 @@ Shading              = FALSE
 Canopy Gapping       = FALSE
 Canopy radiation attenuation mode = FIXED
 Variable Light Transmittance = FALSE
+Snow Sliding         = FALSE
+Stream Temperature   = FALSE
+Riparian Shading     = FALSE
 MM5                  = FALSE
+QPF                  = FALSE
+PRISM                = FALSE
+Snotel               = FALSE
+Rhoverride           = FALSE
 Interpolation        = INVDIST
 Outside              = FALSE
 Precipitation Source = STATION
@@ -57,8 +67,9 @@ Wind Source          = STATION
 Temperature lapse rate = CONSTANT
 Precipitation lapse rate = CONSTANT
 [AREA]
-Center Latitude      = 45.0
-Center Longitude     = -123.0
+Coordinate System    = UTM
+Center Latitude      = 45.155
+Center Longitude     = -122.998
 Time Zone Meridian   = -120.0
 Extreme North        = 5000480.0
 Extreme West         = 500000.0
@@ -71,10 +82,20 @@ Model Start          = 10/01/1970-00
 Model End            = 10/08/1970-00
 [CONSTANTS]
 Ground Roughness     = 0.02
+Snow Roughness       = 0.01
+Snow Water Capacity  = 0.03
 Reference Height     = 40.0
+Rain LAI Multiplier  = 0.0001
+Snow LAI Multiplier  = 0.0005
+Min Intercepted Snow = 0.005
 Outside Basin Value  = 0
 Rain Threshold       = -0.5
 Snow Threshold       = 0.5
+Fresh Snow Albedo    = 0.9
+Albedo Accumulation Lambda = 0.95
+Albedo Melting Lambda = 0.7
+Albedo Accumulation Min = 0.7
+Albedo Melting Min   = 0.5
 Temperature Lapse Rate = -0.0065
 Precipitation Lapse Rate = 0.001
 [TERRAIN]
@@ -259,6 +280,20 @@ File Prefix          = data
 UTM Zone             = 10""")
     assert "Number of Grids" in text and "Station Name" not in text
     path.write_text(text)
+
+
+Entries = dict[tuple[str, str], str | None]
+
+
+def changed(entries: Entries, text: str = INPUT_TEMPLATE) -> str:
+    """The INPUT with other values, with new entries, or without those that are None."""
+    c = DhsvmConfig(text)
+    for (section, key), value in entries.items():
+        if value is not None:
+            c = c.with_entry(section, key, value)
+        elif c.entry(section, key) is not None:
+            c = c.without(section, key)
+    return c.text
 
 
 def make_synthetic_case(root: Path, down: dict | None = None, order: dict | None = None,

@@ -362,14 +362,18 @@ def test_network_rules_do_not_apply_when_dhsvm_reads_no_network(work, old, new, 
         assert got[rid].outcome == Outcome.SKIP, rid
         assert reason in got[rid].summary
     assert got["DHSVM-MAP-001"].outcome == Outcome.PASS
-    assert report.exit_code() == 0 and "stream network" not in report.context
+    assert "stream network" not in report.context
+    # the INPUT lacks what the other ways to run DHSVM need
+    failing = {r.rule.id for r in report.results if r.outcome not in (Outcome.PASS, Outcome.SKIP)}
+    assert failing == {"Flow": {"DHSVM-CFG-004"}, "Exte": {"DHSVM-CFG-005"}}.get(old[:4], set())
 
 
 def test_missing_routing_option_is_not_evaluated(work):
     text = INPUT_TEMPLATE.replace("Flow Routing         = NETWORK\n", "")
     (work / "INPUT.synthetic").write_text(text)
     res = check(work, "NET-001")
-    assert res.outcome == Outcome.ERROR and "Flow Routing" in res.summary
+    assert res.outcome == Outcome.SKIP
+    assert "'Flow Routing' is missing or empty (see DHSVM-CFG-004)" in res.summary
 
 
 def test_findings_carry_their_level_in_the_json_report(work):
