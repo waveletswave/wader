@@ -24,12 +24,13 @@ from pathlib import Path
 
 import numpy as np
 
-from wader.core.rules import InputProblem
+from wader.core.rules import NotApplicable
 from wader.models.dhsvm.case import DhsvmCase
 from wader.models.dhsvm.config import c_float
 
 F4 = np.dtype("<f4")  # NC_FLOAT
 U1 = np.dtype("u1")  # NC_BYTE
+U2 = np.dtype("<u2")  # NC_SHORT
 
 
 @dataclass(frozen=True)
@@ -143,6 +144,10 @@ def expected_maps(case: DhsvmCase) -> list[MapSpec]:
         required("canopy gap", "VEGETATION", "Canopy Gap Map File", F4,
                  "InitTerrainMaps.c:836-847; VarID.c:67-69")
 
+    if case.unit_hydrograph and cfg.entry("ROUTING", "Travel Time File"):
+        required("travel time", "ROUTING", "Travel Time File", U2,
+                 "InitUnitHydrograph.c:77-90; VarID.c:64-66")
+
     for key, source in _SNOW_PARAMETERS:
         value = cfg.get("CONSTANTS", key)
         if value and c_float(value) is None:  # not a number: DHSVM takes it as a map file
@@ -189,11 +194,6 @@ def unchecked_inputs(case: DhsvmCase) -> list[str]:
             out.append("wind model maps (InitMetMaps.c:269-275)")
         if case.option("Precipitation lapse rate")[:3] == "MAP":
             out.append("precipitation lapse rate map (InitMetMaps.c:346-348)")
-    try:
-        if case.network_reason and "UNIT" in case.network_reason:
-            out.append("travel time map (InitUnitHydrograph.c:84)")
-    except InputProblem:
-        pass
     return out
 
 
@@ -247,7 +247,7 @@ def unchecked_states(case: DhsvmCase) -> list[str]:
     stamp = state_stamp(case)
     try:
         reason = case.network_reason
-    except InputProblem:
+    except NotApplicable:
         return []
     if reason is None:
         return [f"{case.state_prefix}Channel.State.{stamp}, a table with the water stored in "

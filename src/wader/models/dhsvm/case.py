@@ -35,6 +35,8 @@ from wader.models.dhsvm.io import (
     read_stream_network,
 )
 
+OPTIONS, CONSTANTS = "DHSVM-CFG-004", "DHSVM-CFG-005"  # the rules on these entries
+
 
 @dataclass(frozen=True)
 class Grid:
@@ -77,8 +79,8 @@ class DhsvmCase:
         p = Path(value)
         return p if p.is_absolute() else self.workdir / p
 
-    def _guard(self, what: str):
-        return _Guard(what)
+    def _guard(self, what: str, owner: str = ""):
+        return _Guard(what, owner)
 
     def option(self, key: str, default: str = "") -> str:
         """Value of ``[OPTIONS] key`` as DHSVM compares it: a case-sensitive prefix test
@@ -87,44 +89,49 @@ class DhsvmCase:
 
     def flag(self, key: str) -> bool:
         """Whether ``[OPTIONS] key`` reads as TRUE. A missing or malformed entry is
-        treated as FALSE here; DHSVM itself stops on it (ReportError 51)."""
+        treated as FALSE here; DHSVM itself stops on it (DHSVM-CFG-004)."""
         return self.option(key)[:4] == "TRUE"
 
     # ---------------------------------------------------------- properties
     @cached_property
     def grid(self) -> Grid:
-        with self._guard("[AREA]"):
+        with self._guard("the grid", CONSTANTS):
             c = self.config
-            return Grid(
+            g = Grid(
                 nrows=c.get_int("AREA", "Number of Rows"),
                 ncols=c.get_int("AREA", "Number of Columns"),
                 cellsize=c.get_float("AREA", "Grid spacing"),
                 north=c.get_float("AREA", "Extreme North"),
                 west=c.get_float("AREA", "Extreme West"),
             )
+            if not (g.nrows > 0 and g.ncols > 0 and 0 < g.cellsize < math.inf
+                    and math.isfinite(g.north) and math.isfinite(g.west)):
+                raise ConfigError("[AREA] does not describe one")
+        return g
 
     @cached_property
     def file_format(self) -> str:
         """``BIN``, ``NETCDF`` or ``BYTESWAP``; only the first 3 characters are compared
         (InitConstants.c:142-149)."""
-        with self._guard("[OPTIONS] Format"):
+        with self._guard("map format", OPTIONS):
             value = self.config.require("OPTIONS", "Format").value
-        for name in ("BIN", "NETCDF", "BYTESWAP"):
-            if value[:3] == name[:3]:
-                return name
-        raise InputProblem(f"[OPTIONS] Format = {value!r} is not BIN, NETCDF or BYTESWAP")
+            for name in ("BIN", "NETCDF", "BYTESWAP"):
+                if value[:3] == name[:3]:
+                    return name
+            raise ConfigError(f"[OPTIONS] Format = {value!r} is not BIN, NETCDF or BYTESWAP")
 
     @cached_property
     def outside_basin_value(self) -> int:
         """Mask value meaning 'outside the basin' (InitConstants.c:549, settings.h:27)."""
-        with self._guard("[CONSTANTS] Outside Basin Value"):
+        with self._guard("basin mask", CONSTANTS):
             return self.config.get_uchar("CONSTANTS", "Outside Basin Value")
 
     def _require_bin(self) -> None:
+        if self.file_format == "BYTESWAP":
+            raise NotApplicable(f"DHSVM cannot use maps in the format BYTESWAP (see {OPTIONS})")
         if self.file_format != "BIN":
-            raise InputProblem(
-                f"map format {self.file_format} is not supported yet (wader reads BIN only)"
-            )
+            raise InputProblem(f"map format {self.file_format} is not supported yet (wader reads "
+                               "BIN only)")
 
     @cached_property
     def dem(self) -> np.ndarray:
@@ -155,11 +162,10 @@ class DhsvmCase:
         163-178)."""
         if self.config.entry("OPTIONS", "Routing Neighbors") is None:
             return 4
-        with self._guard("[OPTIONS]"):
+        with self._guard("flow directions", OPTIONS):
             value = self.config.get_int("OPTIONS", "Routing Neighbors")
-        if value not in (4, 8):
-            raise InputProblem(f"[OPTIONS] Routing Neighbors = {value} is not 4 or 8; DHSVM "
-                               "stops (error 51, InitConstants.c:163-177)")
+            if value not in (4, 8):
+                raise ConfigError(f"[OPTIONS] Routing Neighbors = {value} is not 4 or 8")
         return value
 
     @cached_property
@@ -318,21 +324,27 @@ class DhsvmCase:
         the stream files if the class file name starts with ``none``
         (DHSVMChannel.c:73).
         """
-        with self._guard("[OPTIONS]"):
+        with self._guard("stream network", OPTIONS):
             extent = self.config.require("OPTIONS", "Extent").value
             if extent[:5] == "POINT":
                 return "[OPTIONS] Extent = POINT"
             if extent[:5] != "BASIN":
-                raise InputProblem(f"[OPTIONS] Extent = {extent!r} is not POINT or BASIN")
+                raise ConfigError(f"[OPTIONS] Extent = {extent!r} is not POINT or BASIN")
             routing = self.config.require("OPTIONS", "Flow Routing").value
             if routing[:4] == "UNIT":
                 return f"[OPTIONS] Flow Routing = {routing}"
             if routing[:7] != "NETWORK":
-                raise InputProblem(f"[OPTIONS] Flow Routing = {routing!r} is not NETWORK or "
-                                   "UNIT_HYDROGRAPH")
+                raise ConfigError(f"[OPTIONS] Flow Routing = {routing!r} is not NETWORK or "
+                                  "UNIT_HYDROGRAPH")
         if (self.config.get("ROUTING", "Stream Class File") or "")[:4] == "none":
             return "[ROUTING] Stream Class File = none"
         return None
+
+    @property
+    def unit_hydrograph(self) -> bool:
+        """Whether a unit hydrograph brings the water to the outlet, and no stream network
+        (MainDHSVM.c:169-173)."""
+        return self.option("Flow Routing")[:4] == "UNIT" and self.option("Extent")[:5] == "BASIN"
 
     def _require_network(self) -> None:
         if self.network_reason is not None:
@@ -367,7 +379,7 @@ class DhsvmCase:
         try:
             g = self.grid
             out["grid"] = f"{g.nrows} rows x {g.ncols} columns, {g.cellsize:g} m cells"
-        except InputProblem:
+        except (InputProblem, NotApplicable):
             pass
         try:
             out["stream network"] = (
@@ -379,10 +391,11 @@ class DhsvmCase:
 
 
 class _Guard:
-    """Turn reading/parsing errors into InputProblem with some context."""
+    """Turn reading/parsing errors into InputProblem with some context, or, if a rule reports
+    them, into NotApplicable with the name of that rule."""
 
-    def __init__(self, what: str) -> None:
-        self.what = what
+    def __init__(self, what: str, owner: str = "") -> None:
+        self.what, self.owner = what, owner
 
     def __enter__(self) -> None:
         return None
@@ -391,5 +404,7 @@ class _Guard:
         if exc is None or isinstance(exc, (InputProblem, NotApplicable)):
             return False
         if isinstance(exc, (ConfigError, MapReadError, OSError, ValueError)):
+            if self.owner:
+                raise NotApplicable(f"{self.what}: {exc} (see {self.owner})") from exc
             raise InputProblem(f"{self.what}: {exc}") from exc
         return False
