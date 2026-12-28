@@ -101,6 +101,7 @@ def _result_dict(r: RuleResult) -> dict[str, Any]:
                 for e in info.evidence
             ],
             "mutations": list(info.mutations),
+            "reasons": info.reasons,
         },
         "outcome": r.outcome.value,
         "summary": r.summary,

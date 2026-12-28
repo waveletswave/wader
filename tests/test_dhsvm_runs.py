@@ -204,6 +204,9 @@ INPUT_MUTATIONS = {  # and test_dhsvm_input.py on these
     "misspelt-entry", "entry-in-wrong-section", "option-in-lower-case", "gaps-without-light",
     "albedo-in-percent", "outside-value-not-in-mask", "long-output-path",
     "used-output-directory", "state-off-the-steps", "map-that-stays-empty"}
+STATE_MUTATIONS = {  # and test_dhsvm_states.py on these
+    "nan-in-soil-state", "nodata-in-soil-state", "soil-state-in-percent", "nan-in-snow-state",
+    "snow-state-in-kelvin", "canopy-state-in-mm"}
 LAWLER_MUTATIONS = {"gap-wider-than-its-cell"}  # and test_lawler.py: Chiwawa has no canopy gaps
 
 
@@ -1135,8 +1138,8 @@ def test_every_mutation_has_a_dhsvm_experiment():
             "missing-soil-layer", "nan-soil-depth", "soil-depth-cm", "deep-cut",
             "cover-in-percent", "vpd-in-kpa", "lai-from-october", "cumulative-root-fractions",
             "glacier-class", "canopy-height-cm", "pit-in-dem"}
-    assert (runs | set(STOPS) | FORCING_MUTATIONS | INPUT_MUTATIONS | LAWLER_MUTATIONS
-            == set(MUTATIONS))
+    assert (runs | set(STOPS) | FORCING_MUTATIONS | INPUT_MUTATIONS | STATE_MUTATIONS
+            | LAWLER_MUTATIONS == set(MUTATIONS))
 
 
 # ====================================================================================

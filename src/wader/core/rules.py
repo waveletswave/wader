@@ -61,7 +61,10 @@ class Evidence:
 class RuleInfo:
     """``level`` is one level, or several joined by ``/`` (e.g. ``L0/L1``) when a rule
     covers errors the model reports itself and errors it accepts silently. Findings of
-    such a rule say which level they belong to (``Finding.level``)."""
+    such a rule say which level they belong to (``Finding.level``).
+
+    ``params`` are numbers that a user can change, and ``reasons`` says of a parameter why it
+    has the value it has."""
 
     id: str
     title: str
@@ -71,10 +74,13 @@ class RuleInfo:
     evidence: tuple[Evidence, ...]
     mutations: tuple[str, ...] = ()
     params: dict[str, Any] = field(default_factory=dict)
+    reasons: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not all(part in LEVELS for part in self.level.split("/")):
             raise ValueError(f"{self.id}: unknown level {self.level!r}")
+        if not self.reasons.keys() <= self.params.keys():
+            raise ValueError(f"{self.id}: a reason for a parameter that it does not have")
 
     @property
     def levels(self) -> tuple[str, ...]:

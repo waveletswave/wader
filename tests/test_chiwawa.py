@@ -17,12 +17,14 @@ from wader.models.dhsvm.forcing import parse_records
 from wader.models.dhsvm.io import rewrite_network
 from wader.models.dhsvm.maps import state_files
 from wader.models.dhsvm.mutate import MUTATIONS, mutate_case
+from wader.models.dhsvm.states import SOIL, soil_table
 
 pytestmark = pytest.mark.case_data
 TOPOLOGY = ("DHSVM-NET-004", "DHSVM-NET-005", "DHSVM-NET-006")
 FILES = ("DHSVM-MAP-001", "DHSVM-NET-001", "DHSVM-NET-003", "DHSVM-NET-007", "DHSVM-NET-010",
          "DHSVM-NET-012")
 OLD_ENTRY = ("CONSTANTS", "Precipitation Multiplier")
+STATES = ("OUTPUT", "Initial State Directory")
 
 
 def by_id(report):
@@ -38,13 +40,13 @@ def test_original_network_passes_topology_rules(chiwawa_input, chiwawa_workdir):
     [outlet] = res["DHSVM-NET-006"].metrics["outlets"]
     assert outlet["segment"] == 494 and outlet["distance_cells"] == 0.0
     assert outlet["direct_inflows"] == 2 and outlet["share_of_channel_length"] == 1.0
-    # As distributed, the case fails five rules: its outlet is written as -1 (a warning), some
+    # As distributed, the case fails six rules: its outlet is written as -1 (a warning), some
     # of its water reaches no channel (a warning), DHSVM does not look up one of its entries (a
-    # warning), its forcing comes three hours late (an error), and its output directory does not
-    # exist (an error). All are tested below.
+    # warning), its forcing comes three hours late (an error), its soil state has negative water
+    # contents (an error), and its output directory does not exist (an error). All are tested below.
     failing = {r.rule.id for r in report.results if r.outcome != Outcome.PASS}
     assert failing == {"DHSVM-CFG-001", "DHSVM-CFG-003", "DHSVM-NET-013", "DHSVM-NET-014",
-                       "DHSVM-RUN-002"}
+                       "DHSVM-RUN-002", "DHSVM-STA-003"}
     assert report.exit_code() == 1
 
 
@@ -98,10 +100,29 @@ def earlier_forcing(case: DhsvmCase, folder: Path, hours: int = 3) -> str:
     return f"{folder}/"
 
 
+def soil_put_right(case: DhsvmCase, folder: Path) -> str:
+    """The states of the case, as Initial State Directory, with a soil state that DHSVM starts from
+    as it is: field capacity below the roots where that lacks water, no more than the pores
+    hold, and nothing on the ground."""
+    folder.mkdir()
+    for path in case.start_path(case.state_prefix).glob("*.State.10.01.1970.00.00.00*"):
+        (folder / path.name).symlink_to(path.resolve())
+    [spec] = [s for s in state_files(case) if s.label == SOIL]
+    sets = np.fromfile(spec.path, "<f4").reshape(spec.layers, *case.mask.shape)
+    soil, water = soil_table(case), sets[:4, case.mask]
+    pores = np.concatenate([soil.porosity, soil.lowest(soil.porosity)[None]])
+    water[3] = np.maximum(water[3], soil.lowest(soil.field_capacity))
+    sets[:4, case.mask], sets[-1] = np.minimum(water, pores), 0
+    (folder / spec.path.name).unlink()
+    sets.tofile(folder / spec.path.name)
+    return f"{folder}/"
+
+
 def test_the_case_put_right_passes_every_rule(chiwawa_input, chiwawa_workdir, short_tmp):
     """With the outlet written as 0, an output directory that exists, the forcing three hours
-    earlier, without the entry of an older DHSVM, and with six more stream map records, one in each
-    of the places where water ends that reaches no channel."""
+    earlier, without the entry of an older DHSVM, with a soil state that the soil can hold, and with
+    six more stream map records, one in each of the places where water ends that reaches no
+    channel."""
     tmp_path = short_tmp  # DHSVM has room for 78 characters of the output directory
     case = DhsvmCase(chiwawa_input, chiwawa_workdir)
     net = case.network
@@ -113,6 +134,7 @@ def test_the_case_put_right_passes_every_rule(chiwawa_input, chiwawa_workdir, sh
     cfg = case.config.with_value("ROUTING", "Stream Network File", str(fixed))
     cfg = cfg.with_value("OUTPUT", "Output Directory", f"{tmp_path}/output/")
     cfg = cfg.with_value("METEOROLOGY", "Met File Path", earlier_forcing(case, tmp_path / "met"))
+    cfg = cfg.with_value(*STATES, soil_put_right(case, tmp_path / "state"))
     cfg = cfg.without(*OLD_ENTRY)
     cfg.write(tmp_path / "INPUT.outlet0")
     report = dhsvm.check(tmp_path / "INPUT.outlet0", chiwawa_workdir)
@@ -245,6 +267,37 @@ def test_the_state_of_the_case_shows_the_dead_ends(chiwawa_input, chiwawa_workdi
     m = dhsvm.check(path, chiwawa_workdir, rules=["NET-014"]).results[0].metrics
     assert (m["routing_neighbours"], m["n_places"]) == (4, 8)
     assert m["share_of_water"] == pytest.approx(0.0087, abs=1e-4)
+    # so with four STA-003 has nothing to say about it, and with eight nearly all of it runs off
+    for inp, runs in ((path, 0.01), (chiwawa_input, 53.0)):
+        res = dhsvm.check(inp, chiwawa_workdir, rules=["STA-003"]).results[0]
+        assert res.metrics["ground_water_mm"] == pytest.approx(57.87, abs=0.01)
+        assert res.metrics["ground_water_that_runs_off_mm"] == pytest.approx(runs, abs=0.05)
+        assert any("have a way to a channel" in f.message for f in res.findings) == (runs > 1)
+
+
+def test_the_soil_state_of_the_case(chiwawa_input, chiwawa_workdir):
+    """What STA-003 finds in PNNL's state; tests/test_dhsvm_states.py has what DHSVM makes of it."""
+    [res] = dhsvm.check(chiwawa_input, chiwawa_workdir, rules=["STA-003"]).results
+    negative, full, lacking, ground = res.findings
+    assert (negative.severity, negative.where["n_cells"]) == (Severity.ERROR, 3130)
+    assert "down to -548 m3/m3 below the roots" in negative.message
+    assert (full.severity, full.where["n_cells"]) == (Severity.WARNING, 941)
+    assert "up to 0.515 m3/m3 in root zone 1, where the porosity is 0.47" in full.message
+    assert (lacking.severity, lacking.where["n_cells"]) == (Severity.WARNING, 12110)
+    assert ground.severity == Severity.WARNING and ground.where["cells"] == [[312, 190]]
+    got = [res.metrics[k] for k in ("soil_water_mm", "dropped_mm", "lacking_below_the_roots_mm",
+                                    "added_to_the_roots_mm")]
+    assert got == pytest.approx([258.14, 0.119, 19.63, 0.527], abs=0.006)
+
+
+def test_original_case_passes_the_snow_and_canopy_rule(chiwawa_input, chiwawa_workdir):
+    [res] = dhsvm.check(chiwawa_input, chiwawa_workdir, rules=["STA-004"]).results
+    [note] = res.findings  # a state that was written with another vegetation map
+    assert res.outcome == Outcome.PASS and note.severity == Severity.INFO
+    assert note.where["n_cells"] == 12207 and "another vegetation" in note.message
+    m = res.metrics
+    assert m["cells_with_snow"] == 3224 and m["snow_water_mm"] == pytest.approx(76.65, abs=0.01)
+    assert m["canopy_water_mm"] == pytest.approx(0.24, abs=0.001)
 
 
 def test_original_case_passes_the_class_soil_depth_and_state_rules(chiwawa_input,
@@ -366,6 +419,11 @@ def test_mutations_are_caught(chiwawa_input, chiwawa_workdir, short_tmp, name):
         case = DhsvmCase(cfg.write(short_tmp / "INPUT"), chiwawa_workdir)
         season = by_id(dhsvm.check(case.input_path, chiwawa_workdir))["DHSVM-VEG-002"]
         assert season.outcome == Outcome.PASS
+    if "soil-state" in name:  # with a state that the soil can hold
+        cfg = case.config.with_value(*STATES, soil_put_right(case, short_tmp / "state"))
+        case = DhsvmCase(cfg.write(short_tmp / "INPUT"), chiwawa_workdir)
+        state = by_id(dhsvm.check(case.input_path, chiwawa_workdir))["DHSVM-STA-003"]
+        assert state.outcome == Outcome.PASS
     if name in ("misspelt-entry", "entry-in-wrong-section"):  # without the entry of an older DHSVM
         case = DhsvmCase(case.config.without(*OLD_ENTRY).write(short_tmp / "INPUT"),
                          chiwawa_workdir)

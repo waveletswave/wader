@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import dataclasses
 import json
 
+import pytest
+
 from wader.cli import main
+from wader.models.dhsvm.rules.stored import STA_003
 
 
 def test_check_clean_and_mutated(synthetic, tmp_path, capsys):
@@ -47,3 +51,22 @@ def test_rules_and_mutations_listing(capsys):
     assert {"DHSVM-NET-004", "DHSVM-NET-005", "DHSVM-NET-006", "DHSVM-NET-013"} <= set(ids)
     assert main(["mutations"]) == 0
     assert "reverse-network" in capsys.readouterr().out
+
+
+def test_why_a_limit_is_what_it_is(synthetic, capsys):
+    """The reasons of a rule's parameters stand in the list of the rules and in each report."""
+    assert main(["rules", "--json"]) == 0
+    [rule] = [r for r in json.loads(capsys.readouterr().out) if r["id"] == "DHSVM-STA-003"]
+    assert rule["params"] == {"max_change_mm": 1.0, "max_ground_water_mm": 10.0}
+    assert rule["reasons"].keys() == rule["params"].keys()
+    assert main(["rules"]) == 0
+    listed = capsys.readouterr().out
+    assert f"why max_ground_water_mm=10.0: {rule['reasons']['max_ground_water_mm']}" in listed
+    path, work = synthetic
+    assert main(["check", "dhsvm", str(path), "--workdir", str(work), "--rules", "STA-003",
+                 "--param", "max_ground_water_mm=5", "--json"]) == 0
+    [result] = json.loads(capsys.readouterr().out)["results"]
+    assert result["params"] == {"max_change_mm": 1.0, "max_ground_water_mm": 5.0}
+    assert result["rule"]["reasons"] == rule["reasons"]
+    with pytest.raises(ValueError, match="a reason for a parameter that it does not have"):
+        dataclasses.replace(STA_003, reasons={"max_change": "a typo"})

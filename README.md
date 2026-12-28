@@ -18,7 +18,7 @@ relies on, with a source location in
 that behaviour was verified in the source, verified by running DHSVM, reported
 by others, or not yet verified.
 
-Status: pre-alpha. Thirty-eight rules so far, for the entries, options and constants of the INPUT
+Status: pre-alpha. Forty rules so far, for the entries, options and constants of the INPUT
 file, the stream network files, the binary maps, the soil, the vegetation, the weather, the clock
 and the period, the model state and the output; see below.
 
@@ -35,8 +35,9 @@ pip install -e '.[dev]'      # Python >= 3.11; numpy is the only runtime depende
 # directory DHSVM would be started from (default: the current directory).
 wader check dhsvm path/to/INPUT --workdir path/to/run/dir
 wader check dhsvm path/to/INPUT --json          # machine-readable report
+wader check dhsvm path/to/INPUT --param max_ground_water_mm=25   # another limit
 
-wader rules                                     # rules, parameters, evidence
+wader rules                                     # rules, evidence, limits and the reasons for them
 wader mutations                                 # error-injection operators, and what DHSVM does with each
 wader mutate dhsvm path/to/INPUT reverse-network -o mutated/
 ```
@@ -79,6 +80,8 @@ Exit codes: 0 no error findings, 1 error findings (`--strict`: warnings too),
 | DHSVM-SOIL-002 | Every cell's soil class has as many layers as its vegetation class has root zones. DHSVM does not compare the two | L1 | `extra-soil-layer`, `missing-soil-layer` |
 | DHSVM-SOIL-003 | Every basin cell has a soil depth (no NaN, which DHSVM accepts), and it is a plausible number of metres | L1/L2 | `nan-soil-depth`, `soil-depth-cm` |
 | DHSVM-STA-001 | The interception, snow and soil state files that DHSVM restores at start-up exist under the names it builds and hold exactly the data sets it reads for the setup's canopy and soil layers. A short file stops DHSVM; a long one is read without a message, with variables taken from the wrong data sets (a warning if these hold the same numbers) | L0/L1 | `truncate-state`, `state-extra-layer` |
+| DHSVM-STA-003 | The soil state holds water that the soil of each basin cell can hold, by the soil tables and maps of the setup. No number is missing or below 0, none is above the porosity, the soil below the roots has at least its field capacity, and at most 10 mm on the ground can run off. DHSVM starts from any state, and ends with exit status 0 | L1/L2 | `nan-in-soil-state`, `nodata-in-soil-state`, `soil-state-in-percent` |
+| DHSVM-STA-004 | The snow and canopy states hold snow and water that can be: no number is missing, no snow is above 0 degC or holds more liquid water than it can, and there is no more on the canopy than leaves can hold. DHSVM takes the numbers as they are | L0/L1/L2 | `nan-in-snow-state`, `snow-state-in-kelvin`, `canopy-state-in-mm` |
 | DHSVM-VEG-001 | DHSVM accepts the vegetation table: every entry that it reads for the class's canopy layers and the radiation scheme is there, with one number per canopy layer, root zone or month. No fraction is above 1, nothing that DHSVM divides by is 0, no minimum resistance is above the maximum, and the values are plausible in the units DHSVM wants (Pa, m) | L0/L1/L2 | `cover-in-percent`, `vpd-in-kpa` |
 | DHSVM-VEG-002 | The overstory has leaf area in every month, otherwise DHSVM stops; the leaf areas are plausible, and highest in the growing season: DHSVM reads January first | L0/L1/L2 | `leafless-overstory`, `lai-from-october` |
 | DHSVM-VEG-003 | The root fractions of every canopy layer add up to 1. DHSVM does not test that, and multiplies the transpiration by the sum | L1 | `cumulative-root-fractions` |
@@ -94,9 +97,10 @@ plausibility. A rule that spans levels marks each finding with its own level
 
 What wader adds lies mostly in L1. Each line below was reproduced by running
 DHSVM `e6f333d` on the Chiwawa case with one thing changed
-(`tests/test_dhsvm_runs.py`, `tests/test_dhsvm_forcing.py` and
-`tests/test_dhsvm_input.py`; the last runs DHSVM on the small synthetic case of
-the unit tests as well, and `tests/test_lawler.py` on PNNL's Lawler case):
+(`tests/test_dhsvm_runs.py`, `tests/test_dhsvm_forcing.py`,
+`tests/test_dhsvm_input.py` and `tests/test_dhsvm_states.py`; the last two run
+DHSVM on the small synthetic case of the unit tests as well, and
+`tests/test_lawler.py` on PNNL's Lawler case):
 
 | Input | DHSVM | wader |
 |---|---|---|
@@ -111,6 +115,11 @@ the unit tests as well, and `tests/test_lawler.py` on PNNL's Lawler case):
 | Class bank heights are PNNL's template placeholders (0.03-0.10 m) | exit 0; the hydrograph changes. Class widths, in contrast, are never used | NET-010 |
 | An outlet ID is written as 65539 | exit 0; read as segment 3 | NET-003 |
 | The soil state file is written for one more soil layer (two data sets too many) | exit 0, no message; soil temperatures are read as surface water, and the first outlet flows are over 100 times larger | STA-001 |
+| Nine basin cells of the soil state have no number (nan) for the water below the roots | exit 0, same warnings; the mass balance error is NaN, and the hydrograph does not show it | STA-003 |
+| Every water content of the soil state is -9999, a mark for missing data | exit 0, one warning less; DHSVM starts with dry soil. In a run over one year, made by hand, the outlet loses 18% of its flow, and 99.6% from November to March | STA-003 |
+| The soil state is in percent | exit 0, same warnings; DHSVM starts with every pore full. In a run over one year, made by hand, the outlet has 25% more flow, and four times as much from November to March | STA-003 |
+| The temperatures of the snow state are in kelvin | exit 0, same warnings; DHSVM melts more snow in the first time step than there is, and 77 mm of snow water become -52 mm | STA-004 |
+| The rain and snow on the canopy are in millimetres | exit 0, same warnings; 240 mm of water fall from the trees in the first time step | STA-004 |
 | The field capacity of the soil equals its porosity | exit 0, same warnings; the water table depth is NaN and lateral flow stops. In a run over one year, made by hand, the outlet loses 18% of its flow, and 99% from November to March | SOIL-001 |
 | The soil has four layers, the vegetation three root zones | exit 0; the mass balance error is NaN | SOIL-002 |
 | The soil has two layers, the vegetation three root zones | exit 0, same warnings, small mass balance error. In a run over one year, made by hand, the outlet loses 13% of its flow, and 97% from November to March | SOIL-002 |
@@ -151,13 +160,14 @@ the unit tests as well, and `tests/test_lawler.py` on PNNL's Lawler case):
 | `Map Variable 1` is 512, the water on the ground | exit 0, "Dumping Maps at" the right date; `Map.Soil.Runoff.bin` stays empty | RUN-004 |
 | Hourly images for a week, with a time step of an hour | exit 0; 5 of 169 images are written | RUN-004 |
 
-wader also reports five things in the Chiwawa test case as distributed. Its
+wader also reports six things in the Chiwawa test case as distributed. Its
 outlet is written as `-1`, which DHSVM reads as segment 1 (NET-013). The water
 of 147 of its 55,046 basin cells reaches no channel (NET-014). Its forcing comes
 three hours late (CFG-001). Its INPUT sets a `Precipitation Multiplier`, which
-DHSVM has not looked up since October 2018 (CFG-003). And its INPUT names an
-output directory that the repository does not contain, so DHSVM reads all the
-input and then stops until someone creates it (RUN-002).
+DHSVM has not looked up since October 2018 (CFG-003). Its soil state has negative
+water contents, down to -548 m3/m3 (STA-003). And its INPUT names an output
+directory that the repository does not contain, so DHSVM reads all the input and
+then stops until someone creates it (RUN-002).
 
 The stamps of that forcing mark the end of three hours: wind and rain are the
 same in eight records in a row, always from the stamp 03 to the stamp 00 of the
@@ -176,7 +186,14 @@ The soil state that comes with the case shows what NET-014 is about. It holds
 stands in 34 cells. These are, cell for cell, the ones in which water ends with
 four routing neighbours, so the state was most likely made with four. The INPUT
 asks for eight. Most of this water then runs off in the first five days, and it
-is most of the outlet flow of the first month.
+is most of the outlet flow of the first month. STA-003 says how much: 53 mm.
+
+The negative water contents of that state are those of the soil below the roots,
+in 3,130 cells. DHSVM takes 0 for them. Its source means to fill this soil up to
+the field capacity at the start (InitModelState.c:328-332), but reads the field
+capacity of a layer that has none. In 12,110 cells there is less than that, 19.6
+mm over the basin, and it is missing from the flow. With this water the outlet
+has 1.6% more flow over a year, and 6.0% more from November to March.
 
 The Lawler test case is one basin cell in Idaho over a winter: a forest, a gap
 in it, and an opening. DHSVM `e6f333d` gives the output that PNNL ships with it,

@@ -14,5 +14,6 @@ from wader.models.dhsvm.rules import (  # noqa: F401
     run,
     soil,
     sta,
+    stored,
     vegetation,
 )

@@ -118,6 +118,22 @@ def max_soil_layers(case: DhsvmCase) -> int:
     return max(case.soil_layers, default=0)
 
 
+def soil_maps(case: DhsvmCase) -> list[MapSpec]:
+    """The maps that take the place of Field Capacity and Porosity in the soil table, where the
+    setup has them: one data set for each soil layer (Soil->MaxLayers)."""
+    out = []
+    for label, key, source in (
+        ("soil field capacity", "Soil Field Capacity File",
+         "InitTerrainMaps.c:338-346; VarID.c:82-84"),
+        ("soil porosity", "Soil Porosity Map File", "InitTerrainMaps.c:418-426; VarID.c:79-81"),
+    ):
+        value = case.config.get("SOILS", key, "none")
+        if value and value[:4] != "none":  # any name starting with "none" means no map
+            out.append(MapSpec(label, ("SOILS", key), case.path("SOILS", key), F4,
+                               max_soil_layers(case), source))
+    return out
+
+
 def expected_maps(case: DhsvmCase) -> list[MapSpec]:
     """The binary maps DHSVM reads for this setup (format BIN)."""
     case._require_bin()
@@ -144,15 +160,7 @@ def expected_maps(case: DhsvmCase) -> list[MapSpec]:
              "InitTerrainMaps.c:250-256; VarID.c:58-60")
     optional("lateral conductivity", "SOILS", "Soil Conductivity Map File", F4, 1,
              "InitTerrainMaps.c:279-288; VarID.c:76-78")
-    for label, key, source in (
-        ("soil field capacity", "Soil Field Capacity File",
-         "InitTerrainMaps.c:338-346; VarID.c:82-84"),
-        ("soil porosity", "Soil Porosity Map File", "InitTerrainMaps.c:418-426; VarID.c:79-81"),
-    ):
-        value = cfg.get("SOILS", key, "none")
-        if value and value[:4] != "none":  # one data set per soil layer (Soil->MaxLayers)
-            specs.append(MapSpec(label, ("SOILS", key), case.path("SOILS", key), F4,
-                                 max_soil_layers(case), source))
+    specs += soil_maps(case)
     required("vegetation type", "VEGETATION", "Vegetation Map File", U1,
              "InitTerrainMaps.c:570-575; VarID.c:61-63")
     optional("vegetation fractional cover", "VEGETATION", "Vegetation FC Map File", F4, 1,

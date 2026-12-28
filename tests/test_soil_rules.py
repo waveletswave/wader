@@ -19,6 +19,8 @@ BASIN = int(synthetic_mask().sum())
 SOIL_MUTATIONS = ("field-capacity-above-porosity", "porosity-at-field-capacity",
                   "soil-table-units", "extra-soil-layer", "missing-soil-layer",
                   "nan-soil-depth", "soil-depth-cm", "deep-cut")
+NO_GOOD_SOIL = {"field-capacity-above-porosity", "porosity-at-field-capacity", "extra-soil-layer",
+                "missing-soil-layer"}
 
 
 @pytest.fixture
@@ -368,7 +370,10 @@ def test_soil_mutations_are_caught_by_their_rule_only(work, short_tmp, name):
     case = DhsvmCase(work / "INPUT.synthetic", work)
     mutated, m = mutate_case(case, name, short_tmp / "mut")
     res = {r.rule.id: r for r in dhsvm.check(mutated, work).results}
-    assert {i for i, r in res.items() if r.outcome != Outcome.PASS} == set(m.info.targets)
+    assert {i for i, r in res.items() if r.outcome == Outcome.FAIL} == set(m.info.targets)
+    # DHSVM-STA-003 compares the soil state with the soil, if DHSVM takes that as it is meant
+    skipped = {i for i, r in res.items() if r.outcome == Outcome.SKIP}
+    assert skipped == ({"DHSVM-STA-003"} if name in NO_GOOD_SOIL else set())
 
 
 def test_soil_layer_mutations_keep_table_and_state_together(work, short_tmp):

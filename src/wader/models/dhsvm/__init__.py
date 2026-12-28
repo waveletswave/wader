@@ -8,6 +8,7 @@ from wader.core import Report, run_rule, select_rules
 from wader.models.dhsvm import (  # noqa: F401  (registers the mutations)
     mutate_forcing,
     mutate_input,
+    mutate_state,
     mutate_vegetation,
 )
 from wader.models.dhsvm import rules as _rules  # noqa: F401  (registers the rules)

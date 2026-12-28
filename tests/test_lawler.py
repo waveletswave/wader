@@ -233,14 +233,16 @@ def test_pnnl_ships_an_output_file_with_several_runs(lawler, name, runs):
 
 
 # ------------------------------------------------------------------- the mutations
-# Mutations that need more than one segment, basin cell or station in a folder, and a time step
-# that is longer than an hour.
+# Mutations that need more than one segment, basin cell or station in a folder, a time step that
+# is longer than an hour, and snow or water on the trees at the start.
 NOT_HERE = {"reverse-network", "jump", "force-wire", "cut-main-stem", "dangling-outlet", "cycle",
-            "map-swap-row-col", "pit-in-dem", "stray-forcing-file", "state-off-the-steps"}
+            "map-swap-row-col", "pit-in-dem", "stray-forcing-file", "state-off-the-steps",
+            "snow-state-in-kelvin", "canopy-state-in-mm"}
 OF_GAPS = {"gap-wider-than-its-cell"}
 OF_TREES = {"cover-in-percent", "vpd-in-kpa", "leafless-overstory", "lai-from-october",
             "cumulative-root-fractions", "canopy-height-cm"}
-IN_ONE_CELL = {"shallow-soil", "nan-soil-depth", "unknown-veg-class", "unknown-soil-class"}
+IN_ONE_CELL = {"shallow-soil", "nan-soil-depth", "unknown-veg-class", "unknown-soil-class",
+               "nan-in-soil-state", "nan-in-snow-state"}
 # Exit status of DHSVM where it is not 0
 STOPS = {
     "zero-slope": 5, "missing-class": 5, "truncate-map": 2, "shallow-soil": 255,
@@ -248,7 +250,7 @@ STOPS = {
     "unknown-soil-class": 32, "truncate-state": 2, "missing-output-dir": 3,
     "temperature-in-kelvin": 47, "gap-in-forcing": 23, "option-in-lower-case": 51,
     "gaps-without-light": 71, "long-output-path": -6, "leafless-overstory": 255,
-    "impervious-without-file": 51, "gap-wider-than-its-cell": -11,
+    "impervious-without-file": 51, "gap-wider-than-its-cell": -11, "nan-in-snow-state": 47,
 }
 BY_WEATHER = {"cover-in-percent", "canopy-height-cm"}  # 0, or 47 after some days or weeks
 

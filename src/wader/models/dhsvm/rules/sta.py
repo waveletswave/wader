@@ -1,26 +1,23 @@
-"""Model state rules (DHSVM-STA-*).
+"""The state files that DHSVM starts from: whether they are there, and how long they are
+(DHSVM-STA-001). What they hold is the matter of ``stored.py``.
 
 Source references are to pnnl/DHSVM-PNNL@e6f333d (DHSVM/sourcecode/).
 """
 
 from __future__ import annotations
 
-import numpy as np
-
 from wader.core.rules import (
     CheckOutput,
     Evidence,
     Finding,
-    InputProblem,
-    NotApplicable,
     RuleInfo,
     Severity,
     Status,
     register,
 )
 from wader.models.dhsvm.case import DhsvmCase
-from wader.models.dhsvm.io import MapReadError
 from wader.models.dhsvm.maps import MapSpec, state_files, unchecked_states
+from wader.models.dhsvm.states import layers_of, same_numbers
 
 MODEL = "dhsvm"
 SRC = "DHSVM-PNNL@e6f333d "
@@ -105,13 +102,6 @@ STA_001 = RuleInfo(
 )
 
 
-def _layers(spec: MapSpec, held: int) -> int | None:
-    """The number of canopy or soil layers for which DHSVM writes a state with ``held`` data
-    sets, or None if there is none."""
-    extra = {"canopy": 1, "soil": 4}.get(spec.label.split()[0])
-    return None if extra is None or held < extra or (held - extra) % 2 else (held - extra) // 2
-
-
 def _holds(spec: MapSpec, size: int, nrows: int, ncols: int) -> str:
     """What a file of the wrong size seems to hold."""
     layer = spec.layer_bytes(nrows, ncols)
@@ -119,34 +109,11 @@ def _holds(spec: MapSpec, size: int, nrows: int, ncols: int) -> str:
         return ("its size is not a whole number of data sets, so it was probably written for "
                 "another grid size or number type")
     text = f"it holds {size // layer} data sets"
-    layers = _layers(spec, size // layer)
+    layers = layers_of(spec, size // layer)
     if layers is not None:
         text += (f", as a state written for {layers} {spec.label.split()[0]} "
                  f"layer{'' if layers == 1 else 's'} does")
     return text
-
-
-def _same_numbers(case: DhsvmCase, spec: MapSpec, size: int) -> bool:
-    """Whether DHSVM takes the numbers it should from a state written for more layers, although
-    it takes most of them from the data sets of other variables: whether these are the same in
-    the basin. False if the file is no such state."""
-    g = case.grid
-    held, rest = divmod(size, spec.layer_bytes(g.nrows, g.ncols))
-    layers, written = _layers(spec, spec.layers), _layers(spec, held)
-    if rest or layers is None or written is None:
-        return False
-    upper = list(range(layers))
-    if spec.label.startswith("canopy"):  # rain and snow in each layer, then one that is for all
-        right = [*upper, *(written + k for k in upper), 2 * written]
-    else:  # water in each layer and below them; temperature on top and in each layer; two more
-        right = [*upper, written, written + 1, *(written + 2 + k for k in upper),
-                 2 * written + 2, 2 * written + 3]
-    try:
-        inside = case.mask
-    except (InputProblem, NotApplicable, MapReadError):
-        return False
-    cells = np.fromfile(spec.path, "<f4").reshape(held, g.nrows, g.ncols)[:, inside]
-    return bool((cells[: spec.layers] == cells[right]).all())
 
 
 def _prefix_note(prefix: str) -> str:
@@ -193,7 +160,7 @@ def check_sta_001(case: DhsvmCase, params: dict) -> CheckOutput:
                 where=where, values=values, level="L0"))
         elif size > expected:
             counts["too_long"] += 1
-            same = _same_numbers(case, spec, size)
+            same = same_numbers(case, spec, size)
             findings.append(Finding(
                 STA_001.id, Severity.WARNING if same else Severity.ERROR,
                 f"{name}: {size} bytes, but DHSVM reads only the first "
