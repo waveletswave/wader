@@ -53,7 +53,8 @@ def _cmd_rules(args: argparse.Namespace) -> int:
             {
                 "id": r.info.id, "title": r.info.title, "level": r.info.level,
                 "severity": r.info.severity.label, "rationale": r.info.rationale,
-                "params": r.info.params, "mutations": list(r.info.mutations),
+                "params": r.info.params, "reasons": r.info.reasons,
+                "mutations": list(r.info.mutations),
                 "evidence": [{"claim": e.claim, "status": e.status.value, "source": e.source}
                              for e in r.info.evidence],
             }
@@ -66,6 +67,8 @@ def _cmd_rules(args: argparse.Namespace) -> int:
         print(f"    {i.rationale}")
         if i.params:
             print("    params: " + ", ".join(f"{k}={v}" for k, v in i.params.items()))
+        for name, why in i.reasons.items():
+            print(f"    why {name}={i.params[name]}: {why}")
         if i.mutations:
             print("    caught mutations: " + ", ".join(i.mutations))
         for e in i.evidence:

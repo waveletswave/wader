@@ -129,7 +129,7 @@ class DeadEnd:
 
     ``cells`` and ``sources`` are places in ``Directions.cells``: the cells of the dead end,
     and all from which some water gets there, these included. ``water`` is the amount that ends
-    there when every basin cell starts with 1.
+    there of what the basin cells start with.
     """
 
     cells: np.ndarray
@@ -137,9 +137,11 @@ class DeadEnd:
     water: float
 
 
-def dead_ends(directions: Directions, channel: np.ndarray) -> list[DeadEnd]:
+def dead_ends(directions: Directions, channel: np.ndarray,
+              water: np.ndarray | None = None) -> list[DeadEnd]:
     """Where water ends that reaches no channel, the place with the most water first.
-    ``channel`` says for every basin cell whether it has a channel."""
+    ``channel`` says for every basin cell whether it has a channel, and ``water`` what it
+    starts with: 1 if there is nothing given."""
     count = len(directions.cells)
     giver, k = np.nonzero((directions.share > 0) & ~channel[:, None])
     taker = directions.target[giver, k]
@@ -168,12 +170,13 @@ def dead_ends(directions: Directions, channel: np.ndarray) -> list[DeadEnd]:
     stops = np.append(channel, True)
     for end in ends:
         stops[end] = True
-    amount = np.append(np.ones(count), 0.0)
+    amount = np.append(np.ones(count) if water is None else water.astype("f8"), 0.0)
+    little = 1e-6 * amount.sum()
     settled = np.where(stops, amount, 0.0)
     moving = amount - settled
     onto = np.where(taker == OUTSIDE, count, taker)
     for _ in range(MOST_STEPS):
-        if moving.sum() <= 1e-6 * count:
+        if moving.sum() <= little:
             break
         moving = np.bincount(onto, weights=moving[giver] * share, minlength=count + 1)
         settled += np.where(stops, moving, 0.0)

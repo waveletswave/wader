@@ -54,6 +54,7 @@ class VegType:
     index: int  # class number as in the vegetation map, from 1
     description: str
     layers: int  # NVegLayers: overstory plus understory (InitTables.c:353-373)
+    overstory: bool  # which is the first of these layers
     root_depths: tuple[float, ...]  # Root Zone Depths, single precision (InitTables.c:583-585)
     total_root_depth: float  # VType.TotalDepth, their single-precision sum (CheckOut.c:81-84)
 
@@ -227,12 +228,11 @@ class DhsvmCase:
         out = []
         for i in range(1, self.n_veg_types + 1):
             with self._guard(f"[VEGETATION] class {i}"):
-                layers = 0
+                present = []
                 for key in ("Overstory Present", "Understory Present"):
                     value = cfg.require("VEGETATION", f"{key} {i}").value
-                    if value[:4] == "TRUE":
-                        layers += 1
-                    elif value[:5] != "FALSE":
+                    present.append(value[:4] == "TRUE")
+                    if not present[-1] and value[:5] != "FALSE":
                         raise InputProblem(
                             f"[VEGETATION] {key} {i} = {value!r} is not TRUE or FALSE; DHSVM "
                             "stops (error 51, InitTables.c:355-371)")
@@ -251,7 +251,8 @@ class DhsvmCase:
             out.append(VegType(
                 index=i,
                 description=cfg.get("VEGETATION", f"Vegetation Description {i}", "") or "",
-                layers=layers,
+                layers=sum(present),
+                overstory=present[0],
                 root_depths=tuple(float(d) for d in singles),
                 total_root_depth=float(total),
             ))

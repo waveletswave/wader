@@ -110,16 +110,21 @@ NET_014 = RuleInfo(
 )
 
 
-@register(MODEL, NET_014)
-def check_net_014(case: DhsvmCase, params: dict) -> CheckOutput:
+def ways_and_channels(case: DhsvmCase) -> tuple[Directions, np.ndarray]:
+    """Where the water of each basin cell goes, and which of these cells have a channel."""
     sm, used = case.stream_map, _used_records(case)
     channel = np.zeros(case.mask.shape, dtype=bool)
     channel[sm.row[used], sm.col[used]] = True
-    neighbours = case.routing_neighbours
     ways = flow_directions(case.dem, case.mask_values, case.outside_basin_value,
-                           case.grid.cellsize, neighbours)
-    ends = dead_ends(ways, channel[case.mask])
-    count = len(ways.cells)
+                           case.grid.cellsize, case.routing_neighbours)
+    return ways, channel[case.mask]
+
+
+@register(MODEL, NET_014)
+def check_net_014(case: DhsvmCase, params: dict) -> CheckOutput:
+    ways, channel = ways_and_channels(case)
+    neighbours, count = case.routing_neighbours, len(ways.cells)
+    ends = dead_ends(ways, channel)
     share = sum(end.water for end in ends) / count
     severity = Severity.ERROR if share > params["max_share"] else Severity.WARNING
     places = [_place(case, ways, end) for end in ends]
