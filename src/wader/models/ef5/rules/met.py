@@ -48,7 +48,11 @@ MET_001 = RuleInfo(
         "that time, writes a line into its log, and ends with exit status 0 like any other run. A "
         "wrong LOC, NAME, TYPE or FREQ does that to all files, and a gap in a download to a few. "
         "The time in a name is the end of the interval that a file is for: files that are named "
-        "after its beginning are all there but the last one, and all of them come too early. "
+        "after its beginning are all there but the last one, and all of them come too early. If "
+        "the folder goes on beyond the end of the run even that one is there, and the names do not "
+        "tell. With FREQ=1m EF5 opens the file of the month in which the interval ends: a run that "
+        "begins in February takes the one of March. wader looks at the head of each file, not at "
+        "its numbers yet: a download that broke off passes, and EF5 says nothing of it either. "
         "EF5 refuses rain and evapotranspiration that come more often than its time steps (L0)."
     ),
     evidence=(

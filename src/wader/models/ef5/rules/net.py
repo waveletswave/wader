@@ -123,7 +123,9 @@ NET_001 = RuleInfo(
             "(GRASS and WhiteboxTools), and never along more than 77%. The accumulations of "
             "GRASS's r.watershed belong to its directions only roughly if it spreads the flow "
             "over several cells: along 93 to 97% of the steps in runs by hand on Camp Branch and "
-            "Chiwawa, and 74% at most in a wrong coding. 0.85 lies between the two."),
+            "Chiwawa, and 74% at most in a wrong coding. 0.85 lies between the two for these two "
+            "basins. In simple terrain a wrong coding does better, 95% in a valley with straight "
+            "sides: then the lost cells are reported, but not that the coding is wrong."),
         "most_lost_share": (
             "Fewer cells are a warning, not an error. A preprocessor can leave out a few cells at "
             "the edge of the basin; they carry about as much of the water as their share of the "
