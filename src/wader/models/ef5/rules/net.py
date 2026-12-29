@@ -18,7 +18,7 @@ from wader.core.rules import (
 )
 from wader.models.ef5.case import Ef5Case
 from wader.models.ef5.control import Task
-from wader.models.ef5.network import CODINGS, Carved, Fit, Walk, ends, fits
+from wader.models.ef5.network import CODINGS, Carved, Fit, Walk, fits, ways_to
 
 MODEL = "ef5"
 SRC = "chrimerss/EF5@ac5b513 "
@@ -172,41 +172,82 @@ def _promised(case: Ef5Case, walk: Walk) -> int | None:
                - sum(p.accumulation - least for p in walk.shut))  # nothing above them is wanted
 
 
-def _where_lost(case: Ef5Case, carved: Carved, lost: int) -> tuple[str, dict]:
-    """Where the ways of the lost cells end, next to the cells that EF5 has found."""
+def _where_lost(case: Ef5Case, carved: Carved, walk: Walk, lost: int) -> tuple[str, dict]:
+    """Where the lost cells are missing. A cell that EF5 has found lacks some if its flow
+    accumulation is more than what the cells bring that lead to it. So cells of another basin,
+    which nobody misses, do not count."""
+    t, fam = case.terrain, case.basic_grids.fam
+    down, columns = t.down, t.fam.shape[1]
+    # how many cells drain through each cell, itself included
+    count = np.where(fam.there, np.abs(fam.data).astype("f8") + 1 - t.least, 0).ravel()
+    leads = np.flatnonzero(down >= 0)
+    short = count - 1 - np.bincount(down[leads], count[leads], len(down))
+    there = t.there.ravel()
+    less = int((short[there] < 0).sum())
+    if less > max(5, there.sum() / 100):  # a mistake in one direction gives one such cell
+        return (f" But the flow accumulation does not come from these directions: at {less:,} "
+                "cells it is less than what they bring there. If it spreads the flow over several "
+                "cells, as r.watershed of GRASS does without -s, there may be no cell that is "
+                "lost. Compute it again from these directions."), {}
+    cells = ways_to(down, walk.gauge.cell)
+    cells = cells[(carved.owner[cells] >= 0) & (short[cells] > 0)]
+    cells = cells[np.argsort(-short[cells], kind="stable")[:5]]
+    places = [(*divmod(int(c), columns), int(short[c])) for c in cells]
+    if not places:
+        return "", {}
+    row, column, n = places[0]
+    they = f"{n:,} of them" if n < lost else "It" if n == 1 else "They"
+    source = _from(case, short, row, column, n)
+    return f" {they} should come in at row {row}, column {column}, {source}.", {
+        "missing_at": [{"row": r, "column": c, "cells": n} for r, c, n in places]}
+
+
+def _from(case: Ef5Case, short: np.ndarray, row: int, column: int, n: int) -> str:
+    """The cell beside a place that should lead there with ``n`` cells, and why it does not."""
     t, grids = case.terrain, case.basic_grids
     rows, columns = t.fam.shape
-    left = grids.fam.there.ravel() & (carved.owner < 0)
-    beside = lost - int(left.sum())
-    text = (f" At least {beside:,} of them {'is' if beside == 1 else 'are'} not on the grid."
-            if beside > 0 else "")
-    cells, many = np.unique(ends(t.down)[left], return_counts=True)
-    found = np.pad((carved.owner >= 0).reshape(rows, columns), 1)
-    row, column = np.divmod(cells, columns)
-    near = np.zeros(len(cells), bool)
-    for down in (0, 1, 2):
-        for right in (0, 1, 2):
-            near |= found[row + down, column + right]
-    cells, many, row, column = cells[near], many[near], row[near], column[near]
-    order = np.argsort(-many, kind="stable")[:5]
-    places = [[int(row[k]), int(column[k]), int(many[k])] for k in order]
-    if not places:
-        return text, {}
-    r, c, n = places[0]
-    lacking = [name for name, g in (("DEM", grids.dem), ("directions", grids.ddm),
-                                    ("flow accumulation", grids.fam)) if not g.there[r, c]]
-    if lacking:
-        what = f"which has no value in the {' and the '.join(lacking)}"
-    elif t.down[r * columns + c] >= 0:
-        what = "in a loop"
-    elif t.codes[r, c] in CODINGS[OWNS]:
-        what = "which points out of the grid"
-    else:
-        what = f"which has no direction (it holds {float(grids.ddm.data[r, c]):g})"
-    goes = ("Its way ends" if n == lost == 1 else "Their ways end" if n == lost else
-            "The way of 1 of them ends" if n == 1 else f"The ways of {n:,} of them end")
-    return f"{text} {goes} at row {r}, column {c}, {what}.", {
-        "ends": [{"row": r, "column": c, "cells": n} for r, c, n in places]}
+    found, edge = [], False
+    for r in range(row - 1, row + 2):
+        for c in range(column - 1, column + 2):
+            if not (0 <= r < rows and 0 <= c < columns):
+                edge = True
+                continue
+            to = int(t.down[r * columns + c])
+            if (r, c) == (row, column) or to == row * columns + column:
+                continue
+            lacking = [name for name, g in (
+                ("DEM", grids.dem), ("directions", grids.ddm), ("flow accumulation", grids.fam))
+                if not g.there[r, c]]
+            if lacking:
+                why = f"which has no value in the {' and the '.join(lacking)}"
+            elif to < 0 and t.codes[r, c] not in CODINGS[OWNS]:
+                why = f"which has no direction (it holds {float(grids.ddm.data[r, c]):g})"
+            elif to < 0:
+                why = "which points out of the grid"
+            elif _goes_round(t.down, to):
+                why = "whose way leads into a loop"
+            elif short[to] < 0:  # it brings more there than the flow accumulation has
+                why = f"which leads to row {to // columns}, column {to % columns} instead"
+            else:
+                continue
+            known = bool(grids.fam.there[r, c])
+            as_many = known and abs(float(grids.fam.data[r, c])) + 1 - t.least == n
+            found.append((not as_many, known, r, c, why))
+    if found:
+        *_, r, c, why = min(found)
+        return f"from row {r}, column {c}, {why}"
+    if edge:
+        return "from beyond the edge of the grid"
+    return ("and nothing beside it explains that: the flow accumulation may come from a larger "
+            "map, or from other directions")
+
+
+def _goes_round(down: np.ndarray, cell: int) -> bool:
+    seen = set()
+    while cell >= 0 and cell not in seen:
+        seen.add(cell)
+        cell = int(down[cell])
+    return cell >= 0
 
 
 def network_is_whole(case: Ef5Case, task: Task) -> bool:
@@ -264,7 +305,8 @@ def check_net_001(case: Ef5Case, params: dict) -> CheckOutput:
             if lost > 0 and not wrong:
                 share = lost / promised
                 incomplete += 1
-                text, where = _where_lost(case, carved, lost) if incomplete <= 5 else ("", {})
+                text, where = (_where_lost(case, carved, walk, lost) if incomplete <= 5
+                               else ("", {}))
                 found(f"{lost:,} of the {promised:,} cells that the flow accumulation has above "
                       f"gauge {name} {'does' if lost == 1 else 'do'} not lead to it ({share:.1%}). "
                       f"EF5 leaves {'it' if lost == 1 else 'them'} out, and "

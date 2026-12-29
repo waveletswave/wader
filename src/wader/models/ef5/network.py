@@ -368,23 +368,3 @@ def fits(dem: Grid, ddm: Grid, fam: Grid, names: Iterable[str] = CODINGS) -> dic
         grows = float((area[to[steps]] > area[steps]).mean()) if len(steps) else math.nan
         out[name] = Fit(knows, grows)
     return out
-
-
-def ends(down: np.ndarray) -> np.ndarray:
-    """For each cell the last one on its way. Cells whose way leads into a loop get a cell of that
-    loop, always the same one."""
-    way = np.where(down >= 0, down, np.arange(len(down)))
-    for _ in range(max(1, len(down) - 1).bit_length()):
-        further = way[way]
-        if (further == way).all():
-            break
-        way = further
-    # those still under way after more steps than there are cells go round and round
-    name = np.arange(len(down))
-    for cell in np.unique(way[down[way] >= 0]).tolist():
-        if name[cell] == cell:
-            loop = [cell]
-            while down[loop[-1]] != cell:
-                loop.append(int(down[loop[-1]]))
-            name[loop] = min(loop)
-    return name[way]
