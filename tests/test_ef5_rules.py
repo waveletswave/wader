@@ -614,8 +614,8 @@ def test_the_impervious_share_as_a_grid(small_ef5):
     results = judged(small_ef5, change(SMALL, IM="0.01\nIM_GRID=im.tif"))
     assert only(results, "PAR-001") == (
         "warning", "L1", "IM = 0.01 (line 43) stands beside IM_GRID (line 44), which has 0.4 at "
-        "most in these cells: 0.104% of the basin is impervious then. IM=0.01 is right for a grid "
-        "in percent. If this one has shares of 1, write IM=1.")
+        "most: 0.104% of the basin is impervious then. IM=0.01 is right for a grid in percent. If "
+        "this one has shares of 1, write IM=1.")
     assert "CREST in 117 cells, 0.104% of them impervious" in results["EF5-PAR-001"].summary
     assert judged(small_ef5, change(SMALL, IM="0.5\nIM_GRID=im.tif"))[
         "EF5-PAR-001"].outcome == "pass"
@@ -630,6 +630,31 @@ def test_the_impervious_share_as_a_grid(small_ef5):
     grid_of(small_ef5, "im", np.where(share == 0.4, NODATA, share))
     assert judged(small_ef5, change(SMALL, IM="1\nIM_GRID=im.tif"))[
         "EF5-PAR-001"].outcome == "pass"
+
+
+def test_the_whole_grid_tells_percent_from_shares(small_ef5):
+    """EF5's own parameters of the United States are in percent, and its manual has IM=0.01 beside
+    them. A small basin can have less than 1% in every cell, and a city more than 40%."""
+    basin = small_dem() != NODATA
+
+    def said_of(number: str, inside, outside: float):
+        grid_of(small_ef5, "im", np.where(basin, inside, outside))
+        return judged(small_ef5, change(SMALL, IM=f"{number}\nIM_GRID=im.tif"))
+
+    forest = np.linspace(0.1, 0.78, basin.size).reshape(basin.shape)
+    for number, inside, outside in (("0.01", forest, 45), ("0.01", 53, 45), ("0.012", 53, 45),
+                                    ("1", forest / 10, 1.05),  # shares, resampled
+                                    ("1", forest / 10, 255)):  # shares, and no value outside
+        assert said_of(number, inside, outside)["EF5-PAR-001"].outcome == "pass", (number, outside)
+    assert only(said_of("1", 0.236, 45), "PAR-001") == (
+        "error", "L1", "IM = 1 (line 43) stands beside IM_GRID (line 44), which is in percent: it "
+        "has 45 at most, and 0.236 in these cells. EF5 takes the product for a share of 1, so "
+        "23.6% of the basin is impervious instead of 0.236%. Write IM=0.01.")
+    # a grid that has been cut to the basin does not tell
+    assert only(said_of("0.01", forest, 0.9), "PAR-001")[0] == "warning"
+    assert only(said_of("100", 0.007, NODATA), "PAR-001")[2] == (
+        "IM x IM_GRID (line 44) makes 70% of the basin impervious, which only a city has. Write "
+        "IM=1 if the grid has shares of 1, and IM=0.01 if it is in percent.")
 
 
 def test_a_grid_that_does_not_reach_all_cells(small_ef5):
