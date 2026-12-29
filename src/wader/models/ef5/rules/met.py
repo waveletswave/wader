@@ -114,6 +114,8 @@ MET_001 = RuleInfo(
 
 def _neighbour(path: Path) -> str:
     """A file in the same folder with a name like the one that is missing."""
+    if path.exists():
+        return ""
     try:
         names = sorted(p.name for p in path.parent.iterdir())
     except OSError:
@@ -217,9 +219,10 @@ def _one(case: Ef5Case, task: Task, key: str, of: str,
     if why:
         first = next(iter(why))
         hit = sum(len(used[name].steps) for name in why)
-        text = f"{len(why):,} of the {len(used):,} files of {what}{of} " + (
-            "cannot be read" if all(w != "does not exist" for w in why.values()) else
-            "is missing" if len(why) == 1 else "are missing")
+        gone = sum(w == "does not exist" for w in why.values())
+        text = f"{len(why):,} of the {len(used):,} files of {what}{of} " + " or ".join(
+            ["is missing" if gone == 1 == len(why) else "are missing"] * (gone > 0)
+            + ["cannot be read"] * (gone < len(why)))
         text += f": {first} {why[first]}{_neighbour(case.path(first))}."
         text += (f" EF5 takes {INSTEAD[key]} for {hit:,} of {n_steps:,} time steps and goes on. "
                  + SAYS[key].format(them="it" if len(why) == 1 else "them"))

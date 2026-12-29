@@ -340,10 +340,14 @@ def test_files_that_ef5_cannot_read(small_ef5):
     for path in (small_ef5.parent / "rain").iterdir():
         path.write_bytes(path.read_bytes().replace(struct.pack("<HHIHH", 258, 3, 1, 32, 0),
                                                    struct.pack("<HHIHH", 258, 3, 1, 64, 0)))
+    why = ("rain/rain_2020022801.tif is not Float32 with one band, but 64-bit floating point with "
+           "1 band. EF5 takes no rain")
     message = only(judged(small_ef5), "MET-001")[2]
-    assert message.startswith("48 of the 48 files of precipitation cannot be read: "
-                              "rain/rain_2020022801.tif is not Float32 with one band, but 64-bit "
-                              "floating point with 1 band")
+    assert message.startswith(f"48 of the 48 files of precipitation cannot be read: {why}")
+    (small_ef5.parent / "rain" / "rain_2020022802.tif").unlink()
+    message = only(judged(small_ef5), "MET-001")[2]
+    assert message.startswith("48 of the 48 files of precipitation are missing or cannot be read: "
+                              + why)
 
 
 def test_one_file_for_a_day(small_ef5):
