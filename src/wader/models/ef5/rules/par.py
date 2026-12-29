@@ -129,6 +129,20 @@ PAR_001 = RuleInfo(
             "::test_camp_branch_with_other_numbers (2026-12-29)",
         ),
         Evidence(
+            "A grid with as many rows and columns as the DEM is taken cell by cell, and any other "
+            "one by its place. A cell beside it keeps the number alone, and IM is not divided by "
+            "100 there: with IM=1 it is wholly impervious.",
+            Status.VERIFIED_SOURCE,
+            SRC + "CRESTModel.cpp:304-327; CRESTPhysModel.cpp:371-394; KinematicRoute.cpp:444-465; "
+            "Grid.h:28-31, 44-70",
+        ),
+        Evidence(
+            "With a grid of 0.1 and IM=1 Camp Branch has 7.97 mm. If the grid covers the upper 40 "
+            "of 76 rows only, it has 22.7 mm, and if it lies elsewhere 45.1.",
+            Status.VERIFIED_EXPERIMENT,
+            "tests/test_ef5_runs.py::test_camp_branch_with_an_impervious_grid (2026-12-29)",
+        ),
+        Evidence(
             "The size of the impervious share says nothing to EF5. With a grid of 0.1 for 10% and "
             "IM=0.01 Camp Branch has 3.95 mm, and with the IM=1 that belongs to it 7.97. With a "
             "grid of 0.7 for 0.7% and IM=1 it has 32.6 mm, and with IM=0.01 4.19.",
@@ -244,6 +258,7 @@ class _Judge:
         self.parts, self.found_cells = _parts(case, task, sets)
         self.findings: list[Finding] = []
         self.share = ""  # impervious, of all cells
+        self.blind: list[str] = []  # grids without a value in some cells, which are not judged
 
     def found(self, name: str, message: str, severity: Severity = Severity.ERROR,
               level: str = "L1", **values) -> None:
@@ -293,6 +308,8 @@ class _Judge:
                 continue
             if grid is None and name in PERCENT:
                 self.percent(name)
+            if grid is not None:
+                self.beside(name, grid)
             values = self.values(name, grid)
             self.range(name, meaning, grid, values)
             if name == "im":
@@ -335,7 +352,28 @@ class _Judge:
                         self.case.basic_grids.dem, part.cells)
                for part, number in self.numbers(name)]
         return InCells(np.concatenate([np.zeros(0, "f4"), *(g.values for g in got)]),
-                       np.concatenate([np.zeros(0, bool), *(g.given for g in got)]))
+                       np.concatenate([np.zeros(0, bool), *(g.given for g in got)]),
+                       np.concatenate([np.zeros(0, bool), *(g.reached for g in got)]))
+
+    def beside(self, name: str, grid: Grid) -> None:
+        """Cells that the grid does not reach. EF5 takes the number there, which is a factor."""
+        got, title = self.cells(name, grid), name.upper()
+        alone, inside = got.values[~got.reached], got.values[got.given]
+        if (n := int((got.reached & ~got.given).sum())):
+            self.blind.append(f"{title}_GRID has no value in {n:,}")
+        if not len(alone):
+            return
+        fits = len(inside) and inside.min() <= alone.min() and alone.max() <= inside.max()
+        unit = MEANINGS[self.sets.model][name].unit
+        unit = f" {unit}" if unit in ("mm", "mm/h") else ""
+        what = ("" if name != "im" else " and does not divide it by 100: "
+                f"{_said(np.clip(100 * alone, 0, 100))}% of such a cell is impervious")
+        reach = ("reaches none of the cells" if not got.reached.any() else
+                 f"does not reach {_count(~got.reached)[3:]}")
+        self.found(name, f"{title}_GRID (line {self.sets.grids[name].line}{self.of}) {reach}. EF5 "
+                         f"takes {title} = {_said(alone)}"
+                         f"{unit} alone there{what}.",
+                   Severity.WARNING if fits else Severity.ERROR, cells=len(alone))
 
     def values(self, name: str, grid: Grid | None) -> np.ndarray:
         """The parameter in the cells where it has a value; the others are the matter of the rule
@@ -387,22 +425,25 @@ class _Judge:
         if np.isnan(taken).all():
             return
         self.share = f"{100 * float(np.nanmean(taken)):.3g}%"
-        if grid is None or (got.values[got.given] > 1).any():
+        inside = got.values[got.given]
+        if grid is None or not len(inside) or (inside > 1).any():
             return
+        share = f"{100 * float(np.clip(inside, 0, 1).mean()):.3g}%"
+        basin = "the basin" if got.given.all() else "the cells that it reaches"
         numbers = np.concatenate([np.full(len(p.cells), n.value) for p, n in self.numbers("im")])
         small = got.given & (numbers > 0) & (numbers <= self.limits["most_percent_factor"])
         greatest = max((got.values[small] / numbers[small]).tolist(), default=math.inf)
         if 1.01 * float(ZERO) < greatest <= 1:  # EF5 has ZERO for 0: a basin without any
             self.found("im", f"{self.given('im')} stands beside IM_GRID (line "
                              f"{self.sets.grids['im'].line}{self.of}), which has {greatest:.3g} at "
-                             f"most in these cells: {self.share} of the basin is impervious then. "
+                             f"most in these cells: {share} of {basin} is impervious then. "
                              "IM=0.01 is right for a grid in percent. If this one has shares of "
                              "1, write IM=1.", Severity.WARNING, greatest=greatest)
-        elif float(np.nanmean(taken)) > self.limits["most_impervious_share"]:
-            self.found("im", f"{self.product('im')} makes {self.share} of the basin impervious, "
+        elif float(np.clip(inside, 0, 1).mean()) > self.limits["most_impervious_share"]:
+            self.found("im", f"{self.product('im')} makes {share} of {basin} impervious, "
                              "which only a city has. If the grid is in percent, with less than 1% "
                              "in every cell, write IM=0.01.", Severity.WARNING,
-                       share=float(np.nanmean(taken)))
+                       share=float(np.clip(inside, 0, 1).mean()))
 
     def unit(self, name: str, values: np.ndarray) -> None:
         """Whether the cells in the middle have a number that fits the unit."""
@@ -468,7 +509,8 @@ def check_par_001(case: Ef5Case, params: dict) -> CheckOutput:
             judge = _Judge(case, task, sets, params, of)
             findings += judge.run()
             judged.append(f"{sets.model.upper()} in {sum(len(p.cells) for p in judge.parts):,} "
-                          f"cells{judge.share and f', {judge.share} of them impervious'}")
+                          f"cells{judge.share and f', {judge.share} of them impervious'}"
+                          + "".join(f", {b} of them and is not judged there" for b in judge.blind))
     if not judged:
         raise NotApplicable(f"wader does not know the parameters of {', '.join(skipped)} yet")
     summary = "; ".join(dict.fromkeys(judged))

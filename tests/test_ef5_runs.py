@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import csv
 import shutil
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -284,6 +285,14 @@ def test_camp_branch_with_an_impervious_grid(ef5_bin, cases):
                                  (0.01, 0.7, 4.192)):
         write_tif(control.parent / "im.tif", np.where(dem.there, value, NODATA), dem)
         control.write_text(change(text, IM=f"{number}\nIM_GRID=im.tif"))
+        got = run_ef5(ef5_bin, control.parent, co_file=name)
+        assert got.ended and not got.errors
+        assert got.depth("outlet", CAMP_CELLS, CAMP_CELL) == pytest.approx(depth, rel=1e-3)
+    # over the upper 40 rows only, and beside the basin: IM=1 alone is all of a cell there
+    for east, depth in ((0, 22.721), (100_000, 45.090)):
+        write_tif(control.parent / "im.tif", np.full((40, 84), 0.1, "f4"),
+                  replace(dem, left=dem.left + east))
+        control.write_text(change(text, IM="1\nIM_GRID=im.tif"))
         got = run_ef5(ef5_bin, control.parent, co_file=name)
         assert got.ended and not got.errors
         assert got.depth("outlet", CAMP_CELLS, CAMP_CELL) == pytest.approx(depth, rel=1e-3)

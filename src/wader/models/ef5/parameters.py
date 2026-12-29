@@ -99,6 +99,7 @@ class InCells:
 
     values: np.ndarray  # float32, as EF5 has them before it replaces any
     given: np.ndarray  # False where the grid has no value, or does not reach
+    reached: np.ndarray  # False beside the grid, where EF5 takes the number alone
 
 
 def numbers_for(sets: ParameterSet, gauge: Gauge | None, default: Gauge | None,
@@ -120,7 +121,7 @@ def in_cells(name: str, water: bool, numbers: np.ndarray, grid: Grid | None, dem
     if grid is None:
         if name == "im" and water:  # a percentage, but only without a grid
             values = (values.astype("f8") / 100.0).astype("f4")
-        return InCells(values, given)
+        return InCells(values, given, given)
     row, column = np.divmod(cells, dem.shape[1])
     if grid.shape != dem.shape:  # EF5 looks up the upper left corner of each cell
         column, row, given = grid.at(*dem.corner(column, row))
@@ -129,4 +130,4 @@ def in_cells(name: str, water: bool, numbers: np.ndarray, grid: Grid | None, dem
     factor = np.where(factor == 0, ZERO, factor)
     with np.errstate(over="ignore", invalid="ignore"):
         values = np.where(given, values * factor, values)
-    return InCells(values, has)
+    return InCells(values, has, given)
