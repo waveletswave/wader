@@ -27,6 +27,7 @@ from pathlib import Path
 
 import numpy as np
 
+from wader.core.rules import MutationError, spare
 from wader.models.dhsvm.case import DhsvmCase
 from wader.models.dhsvm.config import DhsvmConfig, c_floats
 from wader.models.dhsvm.flow import EIGHT, MOST_STEPS, dead_ends, flow_directions
@@ -51,10 +52,6 @@ OUTPUT_DIRECTORY = ("OUTPUT", "Output Directory")
 # DHSVM builds state file names in char[NAMESIZE + 1] (InitModelState.c:57; settings.h:94).
 # The longest, "Interception.State.MM.DD.YYYY.HH.MM.SS.bin", has 42 characters.
 STATE_PREFIX_MAX = 127 - 42
-
-
-class MutationError(Exception):
-    pass
 
 
 @dataclass(frozen=True)
@@ -1229,6 +1226,11 @@ def mutate_case(case: DhsvmCase, name: str, out_dir: str | Path,
     _, fn = MUTATIONS[name]
     mutated = fn(case, params or {})
     out_dir = Path(out_dir)
+    input_path = out_dir / f"INPUT.{name}"
+    old = [case.path(section, key) for section, key in mutated.files]
+    spare((case.input_path, *old, *mutated.links.values()),
+          (input_path, *(out_dir / path.name for path in old),
+           *(out_dir / rel for rel in (*mutated.tree, *mutated.links))))
     out_dir.mkdir(parents=True, exist_ok=True)
     config = case.config
     for (section, key), content in mutated.files.items():
@@ -1257,6 +1259,5 @@ def mutate_case(case: DhsvmCase, name: str, out_dir: str | Path,
         config = config.with_value(section, key, value)
     for change in mutated.edits:
         config = change(config)
-    input_path = out_dir / f"INPUT.{name}"
     config.write(input_path)
     return input_path, mutated
