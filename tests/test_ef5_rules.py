@@ -245,6 +245,22 @@ def test_a_hole_beside_another_basin(small_ef5):
             f"too. {'It' if n == 1 else 'They'} should come in at {end}.")
 
 
+def test_a_loop_through_a_gauge_that_is_shut(small_ef5):
+    """The outlet leads back to the gauge above it. EF5 does not go on above that one, and so it
+    never comes back to the outlet. Neither does the search for the lost cells."""
+    ddm = steepest(small_dem())
+    ddm[11, 5], ddm[11, 3] = 64, 0
+    regrid(small_ef5, "ddm", ddm)
+    text = SMALL.replace("[Gauge inner]\nCELLX=5\nCELLY=6\n",
+                         "[Gauge inner]\nCELLX=5\nCELLY=10\nCONTINUEUPSTREAM=false\n")
+    assert text != SMALL
+    results = judged(small_ef5, text)
+    assert "26 of 35 cells lead to gauge outlet" in results["EF5-NET-001"].summary
+    assert only(results, "NET-001")[2].endswith(
+        "should come in at row 11, column 4, from row 11, column 3, which has no direction (it "
+        "holds 0).")
+
+
 def test_a_flow_accumulation_that_spreads(small_ef5):
     """One that hands the flow of a cell to several others, as r.watershed of GRASS does without
     -s, belongs to the directions only roughly. No cell is lost, but the numbers do not say so."""
