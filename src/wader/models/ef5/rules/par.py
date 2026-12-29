@@ -25,7 +25,15 @@ from wader.core.rules import (
 from wader.models.ef5.case import Ef5Case
 from wader.models.ef5.control import DatedName, Number, ParameterSet, Task
 from wader.models.ef5.grids import Grid, why_unreadable
-from wader.models.ef5.parameters import MEANINGS, STARTS, Meaning, in_cells, numbers_for
+from wader.models.ef5.parameters import (
+    MEANINGS,
+    STARTS,
+    ZERO,
+    InCells,
+    Meaning,
+    in_cells,
+    numbers_for,
+)
 from wader.models.ef5.rules.net import network_is_whole
 
 MODEL = "ef5"
@@ -121,6 +129,13 @@ PAR_001 = RuleInfo(
             "::test_camp_branch_with_other_numbers (2026-12-29)",
         ),
         Evidence(
+            "The size of the impervious share says nothing to EF5. With a grid of 0.1 for 10% and "
+            "IM=0.01 Camp Branch has 3.95 mm, and with the IM=1 that belongs to it 7.97. With a "
+            "grid of 0.7 for 0.7% and IM=1 it has 32.6 mm, and with IM=0.01 4.19.",
+            Status.VERIFIED_EXPERIMENT,
+            "tests/test_ef5_runs.py::test_camp_branch_with_an_impervious_grid (2026-12-29)",
+        ),
+        Evidence(
             "With a value that EF5 replaces it gives the same flow, digit for digit, as with the "
             "one that it takes instead.",
             Status.VERIFIED_EXPERIMENT,
@@ -137,13 +152,24 @@ PAR_001 = RuleInfo(
     mutations=("impervious-grid-in-percent", "impervious-share-as-number", "soil-water-as-grid",
                "interflow-in-mm", "soil-capacity-in-m", "conductivity-in-m-per-s",
                "whole-capacity-beside-a-grid"),
-    params={"least_percent": 1.0, "most_interflow_mm": 100.0, "least_wm_mm": 1.0,
+    params={"least_percent": 1.0, "most_percent_factor": 0.1, "most_impervious_share": 0.4,
+            "most_interflow_mm": 100.0, "least_wm_mm": 1.0,
             "most_wm_mm": 5000.0, "least_fc_mm_per_h": 0.001},
     reasons={
         "least_percent": (
             "A percentage between 0 and 1 is most often meant as a share, as 0.3 for 30%. It is a "
             "warning only, because a basin can have less than 1% of impervious area. 0 itself is "
             "fine."),
+        "most_percent_factor": (
+            "IM=0.01 is the factor for a grid in percent, and a calibration changes IM by some "
+            "tenths. So a factor up to 0.1 beside a grid that nowhere exceeds 1 is most often one "
+            "too many, and makes the impervious area a hundredth of what it is. It is a warning "
+            "only: a grid in percent can have less than 1% in every cell."),
+        "most_impervious_share": (
+            "The mean of the basin, if it comes from a grid. Houses on lots of a quarter "
+            "acre have 38%, town houses 65% (TR-55, Table 2-2a), so a basin with more than "
+            "40% is a city. A grid in percent with IM=1 gives such a mean if its cells have 0.4 to "
+            "1%. With less it stays below the limit, and only the mean in the summary shows it."),
         "most_interflow_mm": (
             "That is the interflow which is under way at the start, over the whole basin. In Camp "
             "Branch ISU=0.001, 3.6 mm at time steps of an hour, already gives 16% more flow in "
@@ -217,6 +243,7 @@ class _Judge:
         self.limits = {name: float(value) for name, value in params.items()}
         self.parts, self.found_cells = _parts(case, task, sets)
         self.findings: list[Finding] = []
+        self.share = ""  # impervious, of all cells
 
     def found(self, name: str, message: str, severity: Severity = Severity.ERROR,
               level: str = "L1", **values) -> None:
@@ -268,7 +295,9 @@ class _Judge:
                 self.percent(name)
             values = self.values(name, grid)
             self.range(name, meaning, grid, values)
-            if name in ("wm", "fc"):
+            if name == "im":
+                self.impervious(grid)
+            elif name in ("wm", "fc"):
                 self.unit(name, values)
             elif name == "isu":
                 self.interflow(name)
@@ -300,15 +329,19 @@ class _Judge:
                 return True
         return False
 
+    def cells(self, name: str, grid: Grid | None) -> InCells:
+        """The parameter in all cells, as EF5 has it before it replaces a value."""
+        got = [in_cells(name, True, np.full(len(part.cells), number.value), grid,
+                        self.case.basic_grids.dem, part.cells)
+               for part, number in self.numbers(name)]
+        return InCells(np.concatenate([np.zeros(0, "f4"), *(g.values for g in got)]),
+                       np.concatenate([np.zeros(0, bool), *(g.given for g in got)]))
+
     def values(self, name: str, grid: Grid | None) -> np.ndarray:
         """The parameter in the cells where it has a value; the others are the matter of the rule
         on the grids."""
-        out = []
-        for part, number in self.numbers(name):
-            got = in_cells(name, True, np.full(len(part.cells), number.value), grid,
-                           self.case.basic_grids.dem, part.cells)
-            out.append(np.where(got.given, got.values, np.nan) if grid is not None else got.values)
-        return np.concatenate(out) if out else np.zeros(0, "f4")
+        got = self.cells(name, grid)
+        return got.values if grid is None else np.where(got.given, got.values, np.nan)
 
     def range(self, name: str, m: Meaning, grid: Grid | None, values: np.ndarray) -> None:
         unit = f" {m.unit}" if m.unit and not m.unit.startswith(("%", "share")) else ""
@@ -345,6 +378,31 @@ class _Judge:
                              f"a grid EF5 divides {name.upper()} by 100. If it is meant as a share "
                              f"of 1, write {name.upper()}={float(n.value) * 100:g}.",
                        Severity.WARNING, percent=float(n.value))
+
+    def impervious(self, grid: Grid | None) -> None:
+        """The impervious share that EF5 takes, and whether its size fits a grid in shares of 1.
+        Only the size can tell, because every number up to 1 is a possible one."""
+        got = self.cells("im", grid)
+        taken = np.clip(got.values, 0, 1)
+        if np.isnan(taken).all():
+            return
+        self.share = f"{100 * float(np.nanmean(taken)):.3g}%"
+        if grid is None or (got.values[got.given] > 1).any():
+            return
+        numbers = np.concatenate([np.full(len(p.cells), n.value) for p, n in self.numbers("im")])
+        small = got.given & (numbers > 0) & (numbers <= self.limits["most_percent_factor"])
+        greatest = max((got.values[small] / numbers[small]).tolist(), default=math.inf)
+        if 1.01 * float(ZERO) < greatest <= 1:  # EF5 has ZERO for 0: a basin without any
+            self.found("im", f"{self.given('im')} stands beside IM_GRID (line "
+                             f"{self.sets.grids['im'].line}{self.of}), which has {greatest:.3g} at "
+                             f"most in these cells: {self.share} of the basin is impervious then. "
+                             "IM=0.01 is right for a grid in percent. If this one has shares of "
+                             "1, write IM=1.", Severity.WARNING, greatest=greatest)
+        elif float(np.nanmean(taken)) > self.limits["most_impervious_share"]:
+            self.found("im", f"{self.product('im')} makes {self.share} of the basin impervious, "
+                             "which only a city has. If the grid is in percent, with less than 1% "
+                             "in every cell, write IM=0.01.", Severity.WARNING,
+                       share=float(np.nanmean(taken)))
 
     def unit(self, name: str, values: np.ndarray) -> None:
         """Whether the cells in the middle have a number that fits the unit."""
@@ -410,7 +468,7 @@ def check_par_001(case: Ef5Case, params: dict) -> CheckOutput:
             judge = _Judge(case, task, sets, params, of)
             findings += judge.run()
             judged.append(f"{sets.model.upper()} in {sum(len(p.cells) for p in judge.parts):,} "
-                          "cells")
+                          f"cells{judge.share and f', {judge.share} of them impervious'}")
     if not judged:
         raise NotApplicable(f"wader does not know the parameters of {', '.join(skipped)} yet")
     summary = "; ".join(dict.fromkeys(judged))

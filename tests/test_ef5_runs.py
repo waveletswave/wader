@@ -28,7 +28,7 @@ from ef5_setups import (
 )
 
 from wader.models import ef5
-from wader.models.ef5.grids import write_asc, write_tif
+from wader.models.ef5.grids import read_asc, write_asc, write_tif
 from wader.models.ef5.mutate import MUTATIONS, mutate_case
 
 SMALL_CELLS, CAMP_CELLS, CAMP_CELL = 117, 4276, 28.15774
@@ -273,6 +273,20 @@ def test_camp_branch_with_other_numbers(ef5_bin, cases):
         got = run_ef5(ef5_bin, control.parent, co_file=name)
         assert got.ended and not got.errors
         assert got.depth("outlet", CAMP_CELLS, CAMP_CELL) == pytest.approx(depth, rel=1e-3), entry
+
+
+def test_camp_branch_with_an_impervious_grid(ef5_bin, cases):
+    """What EF5 makes of IM beside a grid in shares of 1 and beside one in percent."""
+    control, name = cases["camp"]
+    text = control.read_text()
+    dem = read_asc(control.parent / "terrain" / "dem.asc")
+    for number, value, depth in ((0.01, 0.1, 3.948), (1, 0.1, 7.968), (1, 0.7, 32.589),
+                                 (0.01, 0.7, 4.192)):
+        write_tif(control.parent / "im.tif", np.where(dem.there, value, NODATA), dem)
+        control.write_text(change(text, IM=f"{number}\nIM_GRID=im.tif"))
+        got = run_ef5(ef5_bin, control.parent, co_file=name)
+        assert got.ended and not got.errors
+        assert got.depth("outlet", CAMP_CELLS, CAMP_CELL) == pytest.approx(depth, rel=1e-3)
 
 
 def flow(ef5_bin: Path, control: Path, **values: str) -> list[float]:
