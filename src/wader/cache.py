@@ -1,4 +1,4 @@
-"""Where fetched reference data and the DHSVM build live (never in the repository)."""
+"""Where fetched reference data and the builds of DHSVM and EF5 live (never in the repository)."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from pathlib import Path
 
 DHSVM_REPO = "https://github.com/pnnl/DHSVM-PNNL.git"
 DHSVM_COMMIT = "e6f333d0e70ed72345d52f1ab83e35317fa92458"
+EF5_COMMIT = "ac5b5132d1997829ff1f097731219da8991e83af"  # of https://github.com/chrimerss/EF5
 
 
 def cache_root() -> Path:
@@ -33,4 +34,13 @@ def dhsvm_executable(commit: str = DHSVM_COMMIT) -> Path | None:
     if env:
         return Path(env).expanduser()
     default = cache_root() / "dhsvm" / commit[:7] / "bin" / "DHSVM"
+    return default if default.is_file() else None
+
+
+def ef5_executable(commit: str = EF5_COMMIT) -> Path | None:
+    """``$WADER_EF5`` or the binary built by ``scripts/build_ef5.sh``, if present."""
+    env = os.environ.get("WADER_EF5")
+    if env:
+        return Path(env).expanduser()
+    default = cache_root() / "ef5" / commit[:7] / "bin" / "ef5"
     return default if default.is_file() else None

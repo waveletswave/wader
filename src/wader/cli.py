@@ -1,9 +1,11 @@
 """Command-line interface.
 
-    wader check dhsvm INPUT [--workdir DIR] [--rules NET-004,...] [--json] [--strict]
-    wader rules [dhsvm] [--json]
-    wader mutate dhsvm INPUT MUTATION -o OUT_DIR [--workdir DIR]
-    wader mutations [dhsvm]
+    wader check MODEL INPUT [--workdir DIR] [--rules NET-004,...] [--json] [--strict]
+    wader rules [MODEL] [--json]
+    wader mutate MODEL INPUT MUTATION -o OUT_DIR [--workdir DIR]
+    wader mutations [MODEL]
+
+MODEL is dhsvm, with its INPUT file, or ef5, with its control file.
 
 Exit codes of ``check``: 0 no error findings, 1 error findings (or warnings
 with --strict), 2 some rule could not be evaluated or the input is unreadable.
@@ -17,12 +19,11 @@ import sys
 from collections.abc import Sequence
 
 from wader import __version__
-from wader.core import InputProblem, registered_rules
+from wader.core import InputProblem, MutationError, registered_rules
 from wader.core.report import EXIT_NOT_EVALUATED
-from wader.models import dhsvm
-from wader.models.dhsvm.mutate import MUTATIONS, MutationError, mutate_case
+from wader.models import dhsvm, ef5
 
-MODELS = ("dhsvm",)
+MODELS = {"dhsvm": dhsvm, "ef5": ef5}
 
 
 def _params(items: Sequence[str]) -> dict[str, str]:
@@ -38,7 +39,7 @@ def _params(items: Sequence[str]) -> dict[str, str]:
 def _cmd_check(args: argparse.Namespace) -> int:
     rules = [r for r in (args.rules or "").split(",") if r.strip()]
     try:
-        report = dhsvm.check(args.input, args.workdir, rules, _params(args.param))
+        report = MODELS[args.model].check(args.input, args.workdir, rules, _params(args.param))
     except (InputProblem, KeyError) as exc:
         print(f"wader: {exc}", file=sys.stderr)
         return EXIT_NOT_EVALUATED
@@ -78,15 +79,17 @@ def _cmd_rules(args: argparse.Namespace) -> int:
 
 
 def _cmd_mutate(args: argparse.Namespace) -> int:
+    model = MODELS[args.model]
     try:
-        case = dhsvm.DhsvmCase(args.input, args.workdir)
-        input_path, mutated = mutate_case(case, args.mutation, args.out_dir, _params(args.param))
+        case = model.Case(args.input, args.workdir)
+        input_path, mutated = model.mutate_case(case, args.mutation, args.out_dir,
+                                                _params(args.param))
     except (InputProblem, MutationError) as exc:
         print(f"wader: {exc}", file=sys.stderr)
         return EXIT_NOT_EVALUATED
     print(f"{mutated.info.name}: {mutated.info.title}")
     print(f"  should be caught by: {', '.join(mutated.info.targets)}")
-    print(f"  DHSVM: {mutated.info.dhsvm}")
+    print(f"  {model.NAME}: {getattr(mutated.info, args.model)}")
     for line in mutated.changes[:12]:
         print(f"  {line}")
     if len(mutated.changes) > 12:
@@ -96,10 +99,11 @@ def _cmd_mutate(args: argparse.Namespace) -> int:
 
 
 def _cmd_mutations(args: argparse.Namespace) -> int:
-    for name, (info, _) in sorted(MUTATIONS.items()):
+    model = MODELS[args.model]
+    for name, (info, _) in sorted(model.MUTATIONS.items()):
         print(f"{name}: {info.title}")
         print(f"    caught by: {', '.join(info.targets)}")
-        print(f"    DHSVM: {info.dhsvm}")
+        print(f"    {model.NAME}: {getattr(info, args.model)}")
         print(f"    {info.description}\n")
     return 0
 
@@ -115,10 +119,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     c = sub.add_parser("check", help="run the rules on a model setup")
     c.add_argument("model", choices=MODELS)
-    c.add_argument("input", help="model configuration file (DHSVM: the INPUT file)")
+    c.add_argument("input", help="model configuration file (DHSVM: the INPUT file, EF5: the "
+                                 "control file)")
     c.add_argument("--workdir", help="directory the model would be started from; relative "
-                                     "paths in the INPUT file are resolved against it "
-                                     "(default: current directory, as DHSVM does)")
+                                     "paths in the configuration file are resolved against it "
+                                     "(default: current directory, as the models do)")
     c.add_argument("--rules", help="comma-separated rule ids or id fragments, e.g. NET-004")
     c.add_argument("--param", action="append", default=[], metavar="NAME=VALUE",
                    help="override a rule parameter, e.g. tolerance_m=2")
@@ -136,7 +141,7 @@ def build_parser() -> argparse.ArgumentParser:
     m = sub.add_parser("mutate", help="write a copy of a setup with one known error injected")
     m.add_argument("model", choices=MODELS)
     m.add_argument("input")
-    m.add_argument("mutation", choices=sorted(MUTATIONS))
+    m.add_argument("mutation", choices=sorted(n for v in MODELS.values() for n in v.MUTATIONS))
     m.add_argument("-o", "--out-dir", required=True)
     m.add_argument("--workdir", help="as for check")
     m.add_argument("--param", action="append", default=[], metavar="NAME=VALUE")
