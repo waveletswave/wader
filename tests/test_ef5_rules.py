@@ -202,17 +202,58 @@ def test_directions_that_are_no_directions(small_ef5):
 
 def test_a_hole_and_a_loop(small_ef5):
     ddm = steepest(small_dem())
-    for at, code, end in (((8, 5), NODATA, "at row 8, column 5, which has no value in the"),
-                          ((8, 5), 64, "at row 7, column 5, in a loop"),
-                          ((8, 5), 0, "at row 8, column 5, which has no direction (it holds 0)")):
+    for at, code, end in (((8, 5), NODATA, "which has no value in the directions."),
+                          ((8, 5), 64, "whose way leads into a loop."),
+                          ((8, 5), 0, "which has no direction (it holds 0).")):
         changed = ddm.copy()
         changed[at] = code
         regrid(small_ef5, "ddm", changed)
         severity, level, message = only(judged(small_ef5), "NET-001")
-        assert (severity, level) == ("error", "L1") and end in message, message
-        assert message.startswith("63 of the 117 cells that the flow accumulation has above gauge "
-                                  "outlet do not lead to it (53.8%). EF5 leaves them out, and "
-                                  "their water too. Their ways end at row ")
+        assert (severity, level) == ("error", "L1") and message.endswith(end), message
+        assert message.startswith(
+            "63 of the 117 cells that the flow accumulation has above gauge outlet do not lead to "
+            "it (53.8%). EF5 leaves them out, and their water too. They should come in at row 9, "
+            "column 5, from row 8, column 5, ")
+
+
+def test_a_hole_beside_another_basin(small_ef5):
+    """Two valleys side by side, with one gauge. The other valley ends beside the cells that EF5
+    finds, and its cells are lost to nobody."""
+    row, column = np.mgrid[0:30, 0:20]
+    middle = np.where(column < 10, 3, 13)
+    ddm = np.select([column < middle, column > middle], [1, 16], 4).astype("f4")
+    fam = accumulated(ddm)
+    place = replace(at_place(small_dem()), data=ddm)
+    for name, data in (("dem", 500.0 - 5 * row), ("fam", fam), ("ddm", ddm)):
+        write_asc(small_ef5.parent / f"{name}.asc", data, place)
+    write_tif(small_ef5.parent / "wm.tif", np.full(ddm.shape, 50, "f4"), place)
+    text = SMALL.replace(OUTLET, "CELLX=3\nCELLY=29\n").replace("GAUGE=inner\n", "")
+    write_weather(small_ef5.parent, text)
+    assert not judged(small_ef5, text)["EF5-NET-001"].findings
+    for (r, c), code, end in (((15, 3), 0, "row 16, column 3, from row 15, column 3, which has no "
+                               "direction (it holds 0)"),
+                              ((15, 1), 0, "row 15, column 2, from row 15, column 1, which has no "
+                               "direction (it holds 0)"),
+                              ((15, 9), 1, "row 15, column 8, from row 15, column 9, which leads "
+                               "to row 15, column 10 instead")):
+        changed = ddm.copy()
+        changed[r, c] = code
+        write_asc(small_ef5.parent / "ddm.asc", changed, place)
+        n = int(fam[r, c])
+        assert only(judged(small_ef5), "NET-001")[2].endswith(
+            f" leave{'s it' if n == 1 else 's them'} out, and {'its' if n == 1 else 'their'} water "
+            f"too. {'It' if n == 1 else 'They'} should come in at {end}.")
+
+
+def test_a_flow_accumulation_that_spreads(small_ef5):
+    """One that hands the flow of a cell to several others, as r.watershed of GRASS does without
+    -s, belongs to the directions only roughly. No cell is lost, but the numbers do not say so."""
+    fam = accumulated(steepest(small_dem()))
+    row, column = np.mgrid[0:12, 0:10]
+    regrid(small_ef5, "fam", np.where((fam > 1) & ((row + column) % 2 == 0), fam + 1, fam))
+    message = only(judged(small_ef5), "NET-001")[2]
+    assert message.startswith("1 of the 118 cells") and "come in at" not in message
+    assert "there may be no cell that is lost" in message
 
 
 def test_a_few_lost_cells_are_a_warning(small_ef5):
@@ -223,8 +264,8 @@ def test_a_few_lost_cells_are_a_warning(small_ef5):
     severity, _, message = only(judged(small_ef5), "NET-001")
     assert severity == "warning" and message == (
         "1 of the 117 cells that the flow accumulation has above gauge outlet does not lead to it "
-        "(0.9%). EF5 leaves it out, and its water too. Its way ends at row 1, column 0, which has "
-        "no value in the directions.")
+        "(0.9%). EF5 leaves it out, and its water too. It should come in at row 2, column 1, from "
+        "row 1, column 0, which has no value in the directions.")
     assert only(judged(small_ef5, most_lost_share=0.005), "NET-001")[0] == "error"
 
 
@@ -235,8 +276,9 @@ def test_a_basin_that_the_grid_cuts(small_ef5):
     severity, _, message = only(judged(small_ef5), "NET-001")
     assert severity == "error" and message == (
         "1,000 of the 1,117 cells that the flow accumulation has above gauge outlet do not lead to "
-        "it (89.5%). EF5 leaves them out, and their water too. At least 1,000 of them are not on "
-        "the grid.")
+        "it (89.5%). EF5 leaves them out, and their water too. They should come in at row 7, "
+        "column 5, and nothing beside it explains that: the flow accumulation may come from a "
+        "larger map, or from other directions.")
 
 
 def test_no_room_for_the_cells(small_ef5):
