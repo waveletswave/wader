@@ -62,7 +62,8 @@ def test_clean_cases_pass(small_ef5, camp_branch):
         "the directions are read as the codes of ESRI; 4,276 of 4,276 cells lead to gauge outlet")
     assert results["EF5-MET-001"].summary == (
         "240 of 240 files of precipitation; 240 of 240 files of evapotranspiration")
-    assert results["EF5-PAR-001"].summary == "CREST in 4,276 cells; KW in 4,276 cells"
+    assert results["EF5-PAR-001"].summary == (
+        "CREST in 4,276 cells, 0% of them impervious; KW in 4,276 cells")
 
 
 @pytest.mark.parametrize("name", sorted(MUTATIONS))
@@ -565,6 +566,22 @@ def test_the_impervious_share_as_a_grid(small_ef5):
                 "the cell. IM is a percentage only without a grid. Beside one it is a factor, and "
                 "the grid has shares of 1: for a grid in percent write IM=0.01.")
     assert only(results, "PAR-001")[2].endswith("the grid has shares of 1: write IM=1.")
+    # one factor too many, or one too few: only the size of the numbers can tell
+    results = judged(small_ef5, change(SMALL, IM="0.01\nIM_GRID=im.tif"))
+    assert only(results, "PAR-001") == (
+        "warning", "L1", "IM = 0.01 (line 43) stands beside IM_GRID (line 44), which has 0.4 at "
+        "most in these cells: 0.104% of the basin is impervious then. IM=0.01 is right for a grid "
+        "in percent. If this one has shares of 1, write IM=1.")
+    assert "CREST in 117 cells, 0.104% of them impervious" in results["EF5-PAR-001"].summary
+    assert judged(small_ef5, change(SMALL, IM="0.5\nIM_GRID=im.tif"))[
+        "EF5-PAR-001"].outcome == "pass"
+    grid_of(small_ef5, "im", np.where(share == NODATA, NODATA, 0))  # a forest, in percent
+    assert judged(small_ef5, change(SMALL, IM="0.01\nIM_GRID=im.tif"))[
+        "EF5-PAR-001"].outcome == "pass"
+    grid_of(small_ef5, "im", np.where(share == NODATA, NODATA, 0.7))
+    assert only(judged(small_ef5, change(SMALL, IM="1\nIM_GRID=im.tif")), "PAR-001") == (
+        "warning", "L1", "IM x IM_GRID (line 44) makes 70% of the basin impervious, which only a "
+        "city has. If the grid is in percent, with less than 1% in every cell, write IM=0.01.")
     # cells where the grid has no value are the matter of another rule
     grid_of(small_ef5, "im", np.where(share == 0.4, NODATA, share))
     assert judged(small_ef5, change(SMALL, IM="1\nIM_GRID=im.tif"))[
