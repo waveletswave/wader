@@ -495,7 +495,8 @@ class _Judge:
 @register(MODEL, PAR_001)
 def check_par_001(case: Ef5Case, params: dict) -> CheckOutput:
     if not case.simulations:
-        raise NotApplicable("no task simulates")
+        raise NotApplicable("no task simulates; the units of the parameters are not looked at in a "
+                            "calibration yet")
     findings, judged, skipped = [], [], []
     for task in case.simulations:
         of = f", task {task.name}" if len(case.simulations) > 1 else ""
@@ -516,6 +517,8 @@ def check_par_001(case: Ef5Case, params: dict) -> CheckOutput:
     summary = "; ".join(dict.fromkeys(judged))
     if skipped:
         summary += f"; not looked at: {', '.join(dict.fromkeys(skipped))}"
+    if any(not task.routing for task in case.simulations):
+        summary += "; without ROUTING EF5 gives no flow"
     return CheckOutput(summary, findings)
 
 

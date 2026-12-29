@@ -298,6 +298,16 @@ def test_camp_branch_with_an_impervious_grid(ef5_bin, cases):
         assert got.depth("outlet", CAMP_CELLS, CAMP_CELL) == pytest.approx(depth, rel=1e-3)
 
 
+def test_without_routing_there_is_no_flow(ef5_bin, small_ef5):
+    """EF5 ends as after a good run. The rule says it in its summary only, so far."""
+    text = change(SMALL, ROUTING=None, ROUTING_PARAM_SET=None)
+    small_ef5.write_text(text)
+    got = run_ef5(ef5_bin, small_ef5.parent)
+    assert got.ended and max(got.flow["outlet"]) == 0
+    [result] = ef5.check(small_ef5, small_ef5.parent, ["EF5-PAR-001"]).results
+    assert result.summary.endswith("; without ROUTING EF5 gives no flow")
+
+
 def flow(ef5_bin: Path, control: Path, **values: str) -> list[float]:
     control.write_text(change(SMALL, **values))
     got = run_ef5(ef5_bin, control.parent)
