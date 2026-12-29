@@ -58,7 +58,10 @@ PAR_001 = RuleInfo(
         "share of 1: a grid in percent with IM=1 makes every cell wholly impervious. IWU, IGW and "
         "ISU have no effect at all if they have a grid. ISU is in mm per second, which the manual "
         "does not say, so 1 is metres of water. WM in metres and FC in metres per second run like "
-        "any other number. EF5 ends as after a good run each time. A gauge that lies above no "
+        "any other number. EF5 ends as after a good run each time. A cell in which a grid has no "
+        "value is not judged yet, and passes: EF5 multiplies the number by the missing value "
+        "there, mostly -9999, and replaces only some of the products. The summary says how many "
+        "such cells there are. A gauge that lies above no "
         "other one and has no parameters stops the search for cells (L0/L1)."
     ),
     evidence=(
@@ -141,6 +144,13 @@ PAR_001 = RuleInfo(
             "of 76 rows only, it has 22.7 mm, and if it lies elsewhere 45.1.",
             Status.VERIFIED_EXPERIMENT,
             "tests/test_ef5_runs.py::test_camp_branch_with_an_impervious_grid (2026-12-29)",
+        ),
+        Evidence(
+            "Where a grid has no value, EF5 takes the number times the missing value, too. With "
+            "KE_GRID that is a negative evapotranspiration, which is water: Camp Branch has 70 m "
+            "of flow if a quarter of its cells have no value there.",
+            Status.VERIFIED_EXPERIMENT,
+            "tests/test_ef5_runs.py::test_a_grid_without_a_value_in_some_cells (2026-12-29)",
         ),
         Evidence(
             "The size of the impervious share says nothing to EF5. With a grid of 0.1 for 10% and "
@@ -544,6 +554,8 @@ def check_par_001(case: Ef5Case, params: dict) -> CheckOutput:
         summary += f"; not looked at: {', '.join(dict.fromkeys(skipped))}"
     if any(not task.routing for task in case.simulations):
         summary += "; without ROUTING EF5 gives no flow"
+    if any(task.routing.lower() == "lr" for task in case.simulations):
+        summary += "; with ROUTING=LR EF5 gives no flow"
     return CheckOutput(summary, findings)
 
 

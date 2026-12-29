@@ -300,12 +300,32 @@ def test_camp_branch_with_an_impervious_grid(ef5_bin, cases):
 
 def test_without_routing_there_is_no_flow(ef5_bin, small_ef5):
     """EF5 ends as after a good run. The rule says it in its summary only, so far."""
-    text = change(SMALL, ROUTING=None, ROUTING_PARAM_SET=None)
-    small_ef5.write_text(text)
-    got = run_ef5(ef5_bin, small_ef5.parent)
-    assert got.ended and max(got.flow["outlet"]) == 0
-    [result] = ef5.check(small_ef5, small_ef5.parent, ["EF5-PAR-001"]).results
-    assert result.summary.endswith("; without ROUTING EF5 gives no flow")
+    linear = ("[LRParamSet linear]\nGAUGE=outlet\nCOEM=50\nRIVER=100\nUNDER=5\nLEAKO=0.5\n"
+              "LEAKI=0.1\nTH=50\nISO=0\nISU=0\n\n[Task ")
+    for text, says in (
+            (change(SMALL, ROUTING=None, ROUTING_PARAM_SET=None), "without ROUTING"),
+            (change(SMALL, ROUTING="LR", ROUTING_PARAM_SET="linear").replace("[Task ", linear, 1),
+             "with ROUTING=LR")):
+        small_ef5.write_text(text)
+        got = run_ef5(ef5_bin, small_ef5.parent)
+        assert got.ended and not got.errors and max(got.flow["outlet"]) == 0
+        [result] = ef5.check(small_ef5, small_ef5.parent, ["EF5-PAR-001"]).results
+        assert result.summary.endswith(f"; {says} EF5 gives no flow")
+
+
+def test_a_grid_without_a_value_in_some_cells(ef5_bin, cases):
+    """The rule does not judge them yet. For KE it is the worst mistake of all."""
+    control, name = cases["camp"]
+    dem = read_asc(control.parent / "terrain" / "dem.asc")
+    whole = np.where(dem.there, 1.0, NODATA)
+    whole[50:] = NODATA
+    write_tif(control.parent / "ke.tif", whole, dem)
+    control.write_text(change(control.read_text(), KE="1\nKE_GRID=ke.tif"))
+    got = run_ef5(ef5_bin, control.parent, co_file=name)
+    assert got.ended and not got.errors
+    assert got.depth("outlet", CAMP_CELLS, CAMP_CELL) == pytest.approx(70_104, rel=1e-3)
+    [result] = ef5.check(control, control.parent, ["EF5-PAR-001"]).results
+    assert result.outcome == "pass" and "KE_GRID has no value in 1,078" in result.summary
 
 
 def flow(ef5_bin: Path, control: Path, **values: str) -> list[float]:
