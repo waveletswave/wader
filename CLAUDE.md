@@ -12,11 +12,12 @@ independent of every generator, so that its verdicts can be trusted.
 
 ## Rules
 
-1. **Cite every claim about DHSVM behaviour.** Give the source location
+1. **Cite every claim about what a model does.** Give the source location
    (`file:line` in pnnl/DHSVM-PNNL master `e6f333d`, under
-   `DHSVM/sourcecode/`) and one of these statuses:
-   - `verified-source`: read in the DHSVM source;
-   - `verified-experiment`: reproduced by running DHSVM;
+   `DHSVM/sourcecode/`, or in chrimerss/EF5 `ac5b513`, under `src/`) and one of
+   these statuses:
+   - `verified-source`: read in the source of the model;
+   - `verified-experiment`: reproduced by running the model;
    - `reported`: taken from WW-DHSVM documentation or other people, not re-checked;
    - `unverified`: believed but not yet checked.
 
@@ -26,13 +27,16 @@ independent of every generator, so that its verdicts can be trusted.
    its error, and a test on a clean reference case showing that it raises no
    false alarm. Add the mutation operator to
    `src/wader/models/dhsvm/mutate.py` (or `mutate_vegetation.py`,
-   `mutate_forcing.py`, `mutate_input.py`, `mutate_state.py`) and list it in the
-   rule's `mutations`.
+   `mutate_forcing.py`, `mutate_input.py`, `mutate_state.py`), or for EF5 to
+   `src/wader/models/ef5/mutate.py`, and list it in the rule's `mutations`.
 3. **Never commit reference data.** Fetch data from upstream at test time and
    cache it locally (`${WADER_CACHE:-~/.cache/wader}`). The pinned commit of
    DHSVM-PNNL has no license file. Upstream added one on 2026-12-19
    (`LICENSE.txt`, commit `d9a7d10`); it covers DHSVM and does not mention the
-   data of the test cases.
+   data of the test cases. The one exception is `cases/camp_branch`, the case for
+   EF5, which the maintainer allowed on 2026-12-28: it was made for wader and
+   can be fetched from nowhere, all of its data are public, and it is small. Its
+   README has the reasons and the sources. Do not add another one without asking.
 4. **Do not open pull requests against WW-DHSVM directly.** Write problems up as
    issues first; its maintainer asked for issue-first.
 5. **Keep DHSVM output directory paths short** (78 characters at most). DHSVM
@@ -43,21 +47,32 @@ independent of every generator, so that its verdicts can be trusted.
 
 ## Conventions
 
-- **Pinned upstream:** DHSVM-PNNL `e6f333d0e70ed72345d52f1ab83e35317fa92458`.
-  If the pin changes, every citation must be re-checked.
+- **Pinned upstream:** DHSVM-PNNL `e6f333d0e70ed72345d52f1ab83e35317fa92458`
+  and EF5 `ac5b5132d1997829ff1f097731219da8991e83af` (chrimerss/EF5). If a pin
+  changes, every citation must be re-checked.
 - **Read inputs the way DHSVM reads them, quirks included:** first match wins
   for sections and keys, `#` starts a comment, integers go through
   `strtol(..., 0)`, and table integers carry no sign. See
   `models/dhsvm/config.py` and `models/dhsvm/io.py`. When DHSVM's reading
   differs from what the file's author meant, report it as a finding. Do not
   silently pick one reading.
-- **Relative paths:** paths in a DHSVM INPUT file resolve against the directory
-  DHSVM is started from, not against the INPUT file's directory.
+- **EF5 is ported, not guessed.** `models/ef5/` reads the control file, the
+  grids, the way over the flow directions and the names of the weather files
+  like EF5, in single precision where EF5 has it. The tests compare each of these
+  with EF5 on random setups, most of them broken (`tests/ef5_reads.cpp` calls
+  EF5's own readers). After a change to the port, run many more of them than the
+  tests do. Write these modules from EF5's source, not from what a preprocessor
+  checks, so that the two can be held against each other.
+- **Relative paths:** paths in a DHSVM INPUT file, and in a control file of EF5,
+  resolve against the directory the model is started from, not against the
+  directory of that file.
 - **Rule IDs:** `DHSVM-<GROUP>-<NNN>`, where GROUP is one of CFG, MAP, NET,
-  SOIL, VEG, STA, MET or RUN. Keep the numbering of the brief's rule table.
+  SOIL, VEG, STA, MET or RUN. Keep the numbering of the brief's rule table. For
+  EF5 `EF5-<GROUP>-<NNN>`, with NET, MET, PAR, STA or CFG.
 - **Levels and severities:**
-  - L0: DHSVM stops with an error.
-  - L1: DHSVM accepts the input, but the results are wrong, the input is
+  - L0: the model stops with an error. EF5 has exit status 0 then as well, unless
+    it refuses its control file.
+  - L1: the model accepts the input, but the results are wrong, the input is
     silently changed, or the run crashes.
   - L2: physical plausibility.
 
@@ -82,6 +97,11 @@ independent of every generator, so that its verdicts can be trusted.
   an entry that is missing for that reason belongs to its own rule, unless
   DHSVM takes a value of its own and goes on. Do not report the same defect
   from two rules; raise `NotApplicable` and name the rule that owns it.
+  For EF5, NET-001 owns the directions, the places of the gauges and, until there
+  is a rule on the flow accumulation, whether that makes room for the cells.
+  MET-001 owns whether the weather files are there and can be read, and PAR-001
+  the parameters as numbers and as products with their grids. Cells where a
+  parameter grid has no value belong to a rule that is still to come.
 - **Say what DHSVM does, and show it.** A finding says what DHSVM does with
   the input ("DHSVM rejects the network (exit 5)", "DHSVM never uses this
   record"). Every mutation states what DHSVM does with the mutant
@@ -90,17 +110,26 @@ independent of every generator, so that its verdicts can be trusted.
   `tests/test_dhsvm_states.py` or `tests/test_lawler.py` must run DHSVM on it;
   `test_every_mutation_has_a_dhsvm_experiment` fails otherwise. Reading the
   source is not enough: an experiment corrected the first reading of what
-  DHSVM does with map records outside the basin mask.
+  DHSVM does with map records outside the basin mask. For EF5 the statement is
+  `MutationInfo.ef5`, and `tests/test_ef5_runs.py` runs each mutation on both of
+  its cases and compares the flow, the cells and `missingQPE` with numbers.
 - **Tests that need data:** mark them `case_data` (a fetched reference case)
   or `dhsvm` (a DHSVM executable). They skip when the data are missing, unless
   `WADER_REQUIRE_CASES=1` is set. CI sets it, so these tests can never be
-  skipped silently there. The `lawler` fixture then fetches its case itself.
+  skipped silently there. The `lawler` fixture then fetches its case itself, and
+  the `ef5_bin` fixture builds EF5. Every test that uses EF5 gets the markers
+  `ef5` and `case_data` by itself, so CI runs it with the reference cases.
 - **Two reference cases.** Chiwawa is a real basin; a year of it takes DHSVM
   minutes. Lawler is a single basin cell with half-hour steps, a network of one
   segment and maps for the snow parameters, and DHSVM computes its winter in a
   fraction of a second. A new rule must hold in both, and a new mutation must
   be caught in both or say why it does not fit (`tests/test_lawler.py` runs all
   of them). What is true of Chiwawa alone is not yet true of DHSVM setups.
+- **Two cases for EF5**: Camp Branch, a real basin with 39 gauges and a grid for
+  most parameters, and the small case of `tests/ef5_setups.py` with 117 cells,
+  which EF5 computes in a hundredth of a second. Both pass every rule, and every
+  mutation is run on both. The setups of EF5's own tests, on a geographic grid and
+  with CRESTPHYS, have to pass as well (`tests/test_ef5_runs.py`).
 - **DHSVM computes the synthetic case** of `tests/conftest.py` in a few
   hundredths of a second, so experiments that need no real basin use it
   (`quick` in `tests/conftest.py`). Keep it a case that DHSVM runs and that
@@ -137,6 +166,8 @@ python cases/chiwawa/fetch.py            # Chiwawa reference case, cached
 python cases/chiwawa/run.py              # one-month DHSVM run
 python cases/lawler/fetch.py             # Lawler reference case, cached
 python cases/lawler/run.py               # DHSVM on it, compared with PNNL's output
+bash scripts/build_ef5.sh                # EF5, cached
+python cases/camp_branch/make.py DIR     # the case for EF5
 WADER_REQUIRE_CASES=1 pytest             # everything, as in CI
 scripts/demo_reverse_network.sh          # the reversed-network demo
 ```
@@ -177,12 +208,26 @@ src/wader/models/dhsvm/      config.py  INPUT parser (DHSVM semantics), dates
                                         those of the weather, the clock and the period,
                                         mutate_input.py those of the INPUT and its output, and
                                         mutate_state.py those of what the state files hold
-src/wader/cli.py             wader check | rules | mutate | mutations
+src/wader/models/ef5/        control.py the control file as EF5 parses it, with its dates
+                             grids.py   ASCII grids, GeoTIFFs and BIF as EF5 reads them, and where a
+                                        place lies in them
+                             network.py the codings of flow directions, and EF5's search for the
+                                        cells above its gauges (CarveBasin)
+                             forcing.py which file of weather each time step opens
+                             parameters.py  units and limits of the parameters, and what each cell
+                                        gets of numbers and grids
+                             case.py    a setup as EF5 sees it (paths, grids, tasks, cells)
+                             rules/     net.py (NET-001), met.py (MET-001), par.py (PAR-001)
+                             mutate.py  error-injection operators
+src/wader/cli.py             wader check | rules | mutate | mutations, for both models
 cases/chiwawa/               fetch.py (sparse checkout), run.py (DHSVM run)
 cases/lawler/                the same; run.py compares with the output that PNNL ships
-scripts/                     build_dhsvm.sh, demo_reverse_network.sh
+cases/camp_branch/           the case for EF5, as tables of numbers; make.py
+scripts/                     build_dhsvm.sh, build_ef5.sh, demo_reverse_network.sh
 tests/                       unit tests and conformance tests (Chiwawa, Lawler and mutations);
                              dhsvm_directions.c, dhsvm_sun.c, dhsvm_records.c and
                              dhsvm_entries.c call DHSVM's flow directions, its sun and its
-                             readers of station files and of the INPUT without the model
+                             readers of station files and of the INPUT without the model;
+                             ef5_setups.py makes the setups for EF5 and runs it, and
+                             ef5_reads.cpp calls EF5's readers without the model
 ```
