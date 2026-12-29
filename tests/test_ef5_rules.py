@@ -269,7 +269,7 @@ def test_a_flow_accumulation_that_spreads(small_ef5):
     regrid(small_ef5, "fam", np.where((fam > 1) & ((row + column) % 2 == 0), fam + 1, fam))
     message = only(judged(small_ef5), "NET-001")[2]
     assert message.startswith("1 of the 118 cells") and "come in at" not in message
-    assert "there may be no cell that is lost" in message
+    assert "Look first whether the 117 cells that EF5 finds are the whole basin." in message
 
 
 def test_a_few_lost_cells_are_a_warning(small_ef5):

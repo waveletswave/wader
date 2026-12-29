@@ -186,11 +186,16 @@ def _where_lost(case: Ef5Case, carved: Carved, walk: Walk, lost: int) -> tuple[s
     short = count - 1 - np.bincount(down[leads], count[leads], len(down))
     there = t.there.ravel()
     less = int((short[there] < 0).sum())
-    if less > max(5, there.sum() / 100):  # a mistake in one direction gives one such cell
+    # one that spreads the flow does so in 30% of the cells of Camp Branch, and a mistake in one
+    # direction gives one such cell
+    if less > max(5, there.sum() / 10):
         return (f" But the flow accumulation does not come from these directions: at {less:,} "
-                "cells it is less than what they bring there. If it spreads the flow over several "
-                "cells, as r.watershed of GRASS does without -s, there may be no cell that is "
-                "lost. Compute it again from these directions."), {}
+                "cells it is less than what they bring there. Look first whether the "
+                f"{walk.cells:,} cells that EF5 finds are the whole basin. If they are, no cell is "
+                "lost, and the flow accumulation spreads the flow over several cells, as "
+                "r.watershed of GRASS does without -s: compute it again from these directions. If "
+                "they are not, the directions or their coding are wrong, and a new flow "
+                "accumulation would only hide that."), {}
     cells = ways_to(down, walk.gauge.cell)
     cells = cells[(carved.owner[cells] >= 0) & (short[cells] > 0)]
     cells = cells[np.argsort(-short[cells], kind="stable")[:5]]
