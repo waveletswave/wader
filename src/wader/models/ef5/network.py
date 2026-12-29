@@ -328,8 +328,10 @@ def _next_gauge(down: np.ndarray, at: list[int]) -> np.ndarray:
 
 def ways_to(down: np.ndarray, cell: int) -> np.ndarray:
     """The cells from which the way leads to a cell, itself first, and each one behind the one that
-    it leads to. The way must not lead back to the cell."""
+    it leads to. Where the cell itself leads does not matter: it can be back to one of them, above
+    a gauge where EF5 does not go on."""
     sources = np.flatnonzero(down >= 0)
+    sources = sources[sources != cell]
     sources = sources[np.argsort(down[sources], kind="stable")]
     many = np.bincount(down[sources], minlength=len(down))
     begin = np.cumsum(many) - many

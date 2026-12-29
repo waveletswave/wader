@@ -22,7 +22,7 @@ from ef5_setups import (
 
 from wader.models.ef5.case import Ef5Case
 from wader.models.ef5.grids import Grid, read_asc, read_tif, write_asc
-from wader.models.ef5.network import CODINGS, ESRI, OWN, fits, next_cells
+from wader.models.ef5.network import CODINGS, ESRI, OWN, fits, next_cells, ways_to
 from wader.models.ef5.parameters import numbers_for
 
 
@@ -33,6 +33,12 @@ def test_the_codes_of_other_programs():
     assert len({tuple(sorted(c.items())) for c in CODINGS.values()}) == len(CODINGS)
     assert (ESRI[1], ESRI[4], ESRI[64]) == ((0, 1), (1, 0), (-1, 0))  # east, south, north
     assert (OWN[1], OWN[3], OWN[7]) == ((0, 1), (-1, 0), (1, 0))
+
+
+def test_the_ways_to_a_cell():
+    #    3 -> 1 -> 0,  2 -> 0,  4 -> 5 -> 4 for itself;  and 0 can lead back to 3
+    for back in (-1, 3):
+        assert ways_to(np.array([back, 0, 0, 1, 5, 4]), 0).tolist() == [0, 1, 2, 3]
 
 
 def test_a_wrong_coding_does_not_fit_the_drainage_area():
