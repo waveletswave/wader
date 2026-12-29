@@ -166,22 +166,28 @@ PAR_001 = RuleInfo(
     mutations=("impervious-grid-in-percent", "impervious-share-as-number", "soil-water-as-grid",
                "interflow-in-mm", "soil-capacity-in-m", "conductivity-in-m-per-s",
                "whole-capacity-beside-a-grid"),
-    params={"least_percent": 1.0, "most_percent_factor": 0.1, "most_impervious_share": 0.4,
-            "most_interflow_mm": 100.0, "least_wm_mm": 1.0,
+    params={"least_percent": 1.0, "most_share": 1.5, "most_percent_factor": 0.1,
+            "most_impervious_share": 0.4, "most_interflow_mm": 100.0, "least_wm_mm": 1.0,
             "most_wm_mm": 5000.0, "least_fc_mm_per_h": 0.001},
     reasons={
         "least_percent": (
             "A percentage between 0 and 1 is most often meant as a share, as 0.3 for 30%. It is a "
             "warning only, because a basin can have less than 1% of impervious area. 0 itself is "
             "fine."),
+        "most_share": (
+            "A grid in shares of 1 has 1 at most, and resampling adds some hundredths. So a grid "
+            "with a greater number anywhere is in percent, also if the cells of the basin have "
+            "less than 1%. A number above 100 is no percentage but a mark for missing values that "
+            "the file does not declare; it is left out."),
         "most_percent_factor": (
-            "IM=0.01 is the factor for a grid in percent, and a calibration changes IM by some "
-            "tenths. So a factor up to 0.1 beside a grid that nowhere exceeds 1 is most often one "
-            "too many, and makes the impervious area a hundredth of what it is. It is a warning "
-            "only: a grid in percent can have less than 1% in every cell."),
+            "IM=0.01 is the factor for a grid in percent, as in EF5's manual (docs/index.html:"
+            "264-271), and IM=1 the one for shares of 1. A calibration changes them by some "
+            "tenths, and 0.1 is in the middle. Beside a grid in percent a greater number is an "
+            "error. Beside a grid that nowhere exceeds 1.5 a number up to 0.1 is a warning only: "
+            "one in percent that has been cut to a small basin can have less than 1% everywhere."),
         "most_impervious_share": (
-            "The mean of the basin, if it comes from a grid. Houses on lots of a quarter "
-            "acre have 38%, town houses 65% (TR-55, Table 2-2a), so a basin with more than "
+            "The mean of the basin, beside a grid that nowhere exceeds 1.5. Houses on lots of a "
+            "quarter acre have 38%, town houses 65% (TR-55, Table 2-2a), so a basin with more than "
             "40% is a city. A grid in percent with IM=1 gives such a mean if its cells have 0.4 to "
             "1%. With less it stays below the limit, and only the mean in the summary shows it."),
         "most_interflow_mm": (
@@ -237,6 +243,12 @@ def _count(some: np.ndarray) -> str:
     if n < len(some):
         return f"in {n:,} of {len(some):,} cells"
     return f"in all {n:,} cells" if n > 1 else "in the only cell"
+
+
+def _greatest(grid: Grid) -> float:
+    """The greatest number of the whole grid, without what no percentage can be."""
+    data = grid.data[grid.there]
+    return float(data[data <= 100].max(initial=0))
 
 
 def _number(value: float) -> str:
@@ -425,25 +437,38 @@ class _Judge:
         if np.isnan(taken).all():
             return
         self.share = f"{100 * float(np.nanmean(taken)):.3g}%"
-        inside = got.values[got.given]
-        if grid is None or not len(inside) or (inside > 1).any():
+        if grid is None:
             return
-        share = f"{100 * float(np.clip(inside, 0, 1).mean()):.3g}%"
-        basin = "the basin" if got.given.all() else "the cells that it reaches"
         numbers = np.concatenate([np.full(len(p.cells), n.value) for p, n in self.numbers("im")])
-        small = got.given & (numbers > 0) & (numbers <= self.limits["most_percent_factor"])
-        greatest = max((got.values[small] / numbers[small]).tolist(), default=math.inf)
-        if 1.01 * float(ZERO) < greatest <= 1:  # EF5 has ZERO for 0: a basin without any
-            self.found("im", f"{self.given('im')} stands beside IM_GRID (line "
-                             f"{self.sets.grids['im'].line}{self.of}), which has {greatest:.3g} at "
-                             f"most in these cells: {share} of {basin} is impervious then. "
-                             "IM=0.01 is right for a grid in percent. If this one has shares of "
-                             "1, write IM=1.", Severity.WARNING, greatest=greatest)
-        elif float(np.clip(inside, 0, 1).mean()) > self.limits["most_impervious_share"]:
-            self.found("im", f"{self.product('im')} makes {share} of {basin} impervious, "
-                             "which only a city has. If the grid is in percent, with less than 1% "
-                             "in every cell, write IM=0.01.", Severity.WARNING,
-                       share=float(np.clip(inside, 0, 1).mean()))
+        judged = got.given & (numbers > 0)
+        inside, numbers = got.values[judged], numbers[judged]
+        if not len(inside) or (inside > 1).any():
+            return
+        percent = lambda values: f"{100 * float(np.clip(values, 0, 1).mean()):.3g}%"  # noqa: E731
+        basin = "the basin" if got.given.all() else "the cells that it reaches"
+        beside = (f"{self.given('im')} stands beside IM_GRID (line {self.sets.grids['im'].line}"
+                  f"{self.of}), which ")
+        cells = inside / numbers  # what the grid has there, with ZERO for 0
+        high = numbers > self.limits["most_percent_factor"]
+        greatest = _greatest(grid)
+        if greatest > self.limits["most_share"]:
+            if high.any():
+                self.found("im", f"{beside}is in percent: it has {greatest:.3g} at most, and "
+                                 f"{float(cells.max()):.3g} in these cells. EF5 takes the product "
+                                 f"for a share of 1, so {percent(inside)} of {basin} is impervious "
+                                 f"instead of {percent(np.where(high, cells / 100, inside))}. "
+                                 "Write IM=0.01.", greatest=greatest)
+        elif not high.all() and cells[~high].max() > 1.01 * float(ZERO):  # not a basin without any
+            self.found("im", f"{beside}has {greatest:.3g} at most: {percent(inside)} of {basin} is "
+                             "impervious then. IM=0.01 is right for a grid in percent. If this one "
+                             "has shares of 1, write IM=1.", Severity.WARNING, greatest=greatest)
+        elif float(inside.mean()) > self.limits["most_impervious_share"]:
+            self.found("im", f"{self.product('im')} makes {percent(inside)} of {basin} impervious, "
+                             "which only a city has. " + (
+                                 "If the grid is in percent, with less than 1% in every cell, "
+                                 "write IM=0.01." if (numbers <= 1).all() else
+                                 "Write IM=1 if the grid has shares of 1, and IM=0.01 if it is in "
+                                 "percent."), Severity.WARNING, share=float(inside.mean()))
 
     def unit(self, name: str, values: np.ndarray) -> None:
         """Whether the cells in the middle have a number that fits the unit."""
