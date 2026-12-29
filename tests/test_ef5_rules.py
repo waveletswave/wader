@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import gzip
 import struct
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pytest
 from ef5_setups import (
+    COLUMNS,
     NODATA,
     SMALL,
     accumulated,
@@ -586,6 +588,41 @@ def test_the_impervious_share_as_a_grid(small_ef5):
     grid_of(small_ef5, "im", np.where(share == 0.4, NODATA, share))
     assert judged(small_ef5, change(SMALL, IM="1\nIM_GRID=im.tif"))[
         "EF5-PAR-001"].outcome == "pass"
+
+
+def test_a_grid_that_does_not_reach_all_cells(small_ef5):
+    """EF5 takes the number alone beside a grid, which is a factor."""
+    place = at_place(small_dem())
+
+    def upper(name: str, rows: int, value: float, east: float = 0) -> None:
+        write_tif(small_ef5.parent / f"{name}.tif", np.full((rows, COLUMNS), value, "f4"),
+                  replace(place, left=place.left + east))
+
+    upper("im", 6, 0.05)
+    text = change(SMALL, IM="1\nIM_GRID=im.tif")
+    results = judged(small_ef5, text)
+    assert only(results, "PAR-001") == (
+        "error", "L1", "IM_GRID (line 44) does not reach 49 of 117 cells. EF5 takes IM = 1 "
+        "alone there and does not divide it by 100: 100% of such a cell is impervious.")
+    assert "CREST in 117 cells, 44.8% of them impervious" in results["EF5-PAR-001"].summary
+    upper("im", 6, 0.05, east=5000)
+    assert only(judged(small_ef5, text), "PAR-001")[2].startswith(
+        "IM_GRID (line 44) reaches none of the cells. EF5 takes IM = 1 alone there")
+    upper("wm", 6, 50)  # WM=1 in the other rows
+    severity, _, message = only(judged(small_ef5, SMALL), "PAR-001")
+    assert severity == "error" and message == (
+        "WM_GRID (line 41) does not reach 49 of 117 cells. EF5 takes WM = 1 mm alone there.")
+    upper("wm", 6, 1)  # factors around the number itself
+    assert only(judged(small_ef5, change(SMALL, WM="50")), "PAR-001")[0] == "warning"
+
+
+def test_cells_without_a_value_are_named(small_ef5):
+    data = np.where(small_dem() == NODATA, NODATA, 50)
+    data[4:6, 3:7] = NODATA
+    grid_of(small_ef5, "wm", data)
+    result = judged(small_ef5)["EF5-PAR-001"]
+    assert result.summary.startswith("CREST in 117 cells, 5% of them impervious, WM_GRID has no "
+                                     "value in 8 of them and is not judged there; KW in 117")
 
 
 def test_a_zero_in_a_grid(small_ef5):
