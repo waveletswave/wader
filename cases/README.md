@@ -5,6 +5,10 @@ Reference data are fetched from upstream into a local cache and never committed
 no license file, and the license that upstream added on 2026-12-19 does not
 mention the data of the test cases, so their redistribution terms are unclear.
 
+`camp_branch`, the case for EF5, is the one exception. It is in this directory,
+with the reasons for that and the sources of its data in its own
+[README](camp_branch/README.md).
+
 ## chiwawa
 
 PNNL's Chiwawa test case (`TestCase/Chiwawa` of pnnl/DHSVM-PNNL `e6f333d`):
@@ -49,3 +53,17 @@ its columns have changed as well.
 Why a second case: Chiwawa has steps of three hours, gridded forcing, a network
 of 494 segments and numbers for all its constants. Lawler has none of these, so
 it shows where a rule holds only for setups like Chiwawa.
+
+## camp_branch
+
+Ten wet days of Camp Branch, a forested basin of 3.4 km² in western North
+Carolina, as input for EF5 with CREST and kinematic wave routing: 4,276 cells of
+28 m, 240 steps of an hour, 39 gauges. A preprocessor wrote it from public data,
+without a mistake that anyone knows of.
+
+| Script | What it does |
+|---|---|
+| `make.py` | Writes the 488 GeoTIFFs of the case from tables of numbers, compares their checksum, and puts them beside the control file and the terrain. |
+
+EF5 `ac5b513`, as `scripts/build_ef5.sh` builds it, computes the case in a
+quarter of a second and gives the flow that came with it at all 39 gauges.
