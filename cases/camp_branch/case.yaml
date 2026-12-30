@@ -1,0 +1,63 @@
+schema_version: 1
+case:
+  name: camp_branch
+  output_dir: WORK/case/out
+  cache_dir: WORK/cache
+basin:
+  polygon: tests/fixtures/camp_branch/basin.geojson
+grid:
+  crs: EPSG:32617
+  resolution: 28.15774009521518
+dem:
+  path: tests/fixtures/camp_branch/dem.tif
+  source: 3DEP
+  version: '2022-07-25'
+  licence: public domain
+routing:
+  channel_area_m2: 47571.5
+  engine: pyflwdir
+channels:
+  hydraulic_geometry: appalachian_highlands
+soil:
+  map: solus100
+  layers_m:
+  - 0.1
+  - 0.3
+  - 0.6
+  depth:
+    map: formula
+    least_m: 2.0
+    greatest_m: 6.0
+vegetation:
+  map: nlcd
+  year: 2016
+forcing:
+  form: aorc
+period:
+  start: 2017-04-01 05:00:00
+  end: 2017-04-11 05:00:00
+  timestep_minutes: 60
+models:
+  ef5:
+    snow: none
+    start: cold
+    output:
+      streamflow: all
+      state_at_end: true
+    parameters:
+      wm: derived
+      b: derived
+      fc: derived
+      under: derived
+      leaki: derived
+      alpha: derived
+      beta: derived
+      alpha0: derived
+      im: 0
+      ke: 1
+      iwu: 50
+    overland_manning_n:
+      deciduous_forest: 0.1
+      mixed_forest: 0.1
+      grassland: 0.17
+      pasture: 0.17

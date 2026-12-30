@@ -12,7 +12,8 @@ venv/
 .coverage
 htmlcov/
 
-# Reference data and model runs are never committed (see CLAUDE.md, data policy).
+# Reference data and model runs are never committed (see CLAUDE.md, data policy; the one
+# exception is cases/camp_branch).
 # Default cache: ${WADER_CACHE:-~/.cache/wader}
 cases/**/data/
 cases/**/TestCase/

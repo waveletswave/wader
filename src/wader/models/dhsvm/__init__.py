@@ -13,8 +13,10 @@ from wader.models.dhsvm import (  # noqa: F401  (registers the mutations)
 )
 from wader.models.dhsvm import rules as _rules  # noqa: F401  (registers the rules)
 from wader.models.dhsvm.case import DhsvmCase
+from wader.models.dhsvm.mutate import MUTATIONS, mutate_case
 
-MODEL = "dhsvm"
+MODEL, NAME = "dhsvm", "DHSVM"
+Case = DhsvmCase
 
 
 def check(input_path: str | Path, workdir: str | Path | None = None,
@@ -25,4 +27,4 @@ def check(input_path: str | Path, workdir: str | Path | None = None,
     return Report(MODEL, str(input_path), str(case.workdir.resolve()), case.summary(), results)
 
 
-__all__ = ["DhsvmCase", "MODEL", "check"]
+__all__ = ["Case", "DhsvmCase", "MODEL", "MUTATIONS", "NAME", "check", "mutate_case"]

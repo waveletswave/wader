@@ -11,7 +11,7 @@ license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
 authors = [{ name = "Yiyun Song" }]
-keywords = ["hydrology", "DHSVM", "model setup", "validation", "stream network"]
+keywords = ["hydrology", "DHSVM", "EF5", "CREST", "model setup", "validation", "stream network"]
 classifiers = [
   "Development Status :: 2 - Pre-Alpha",
   "Intended Audience :: Science/Research",
@@ -38,6 +38,7 @@ addopts = "-ra"
 markers = [
   "case_data: needs a fetched reference case (e.g. cases/chiwawa/fetch.py)",
   "dhsvm: needs a DHSVM executable (WADER_DHSVM or scripts/build_dhsvm.sh)",
+  "ef5: needs an EF5 executable (WADER_EF5 or scripts/build_ef5.sh); set for each test that uses it",
 ]
 
 [tool.ruff]

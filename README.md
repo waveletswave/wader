@@ -12,15 +12,17 @@ network with reversed links reproduced the outlet hydrograph (NSE >= 0.98)
 while interior reaches carried 85-99.7% too little water. DHSVM ran it without
 a complaint. wader wades in and checks the inside.
 
-DHSVM is the first supported model. Every rule records the DHSVM behaviour it
-relies on, with a source location in
-[pnnl/DHSVM-PNNL](https://github.com/pnnl/DHSVM-PNNL) `e6f333d` and whether
-that behaviour was verified in the source, verified by running DHSVM, reported
-by others, or not yet verified.
+wader knows two models, DHSVM and EF5 with CREST. Every rule records the
+behaviour of the model that it relies on, with a source location in
+[pnnl/DHSVM-PNNL](https://github.com/pnnl/DHSVM-PNNL) `e6f333d` or
+[chrimerss/EF5](https://github.com/chrimerss/EF5) `ac5b513`, and whether that
+behaviour was verified in the source, verified by running the model, reported by
+others, or not yet verified.
 
-Status: pre-alpha. Forty rules so far, for the entries, options and constants of the INPUT
+Status: pre-alpha. There are forty rules for DHSVM: the entries, options and constants of the INPUT
 file, the stream network files, the binary maps, the soil, the vegetation, the weather, the clock
-and the period, the model state and the output; see below.
+and the period, the model state and the output. EF5 has its first three, for the flow directions,
+the files of weather and the parameters. See below.
 
 ## Install
 
@@ -40,12 +42,18 @@ wader check dhsvm path/to/INPUT --param max_ground_water_mm=25   # another limit
 wader rules                                     # rules, evidence, limits and the reasons for them
 wader mutations                                 # error-injection operators, and what DHSVM does with each
 wader mutate dhsvm path/to/INPUT reverse-network -o mutated/
+
+# The same for EF5, with its control file
+wader check ef5 path/to/control.txt --workdir path/to/run/dir
+wader rules ef5
+wader mutations ef5
+wader mutate ef5 path/to/control.txt missing-rain-file -o mutated/
 ```
 
 Exit codes: 0 no error findings, 1 error findings (`--strict`: warnings too),
 2 a rule could not be evaluated.
 
-## Rules
+## Rules for DHSVM
 
 | ID | What it checks | Level | Caught mutations |
 |---|---|---|---|
@@ -90,10 +98,11 @@ Exit codes: 0 no error findings, 1 error findings (`--strict`: warnings too),
 | DHSVM-VEG-006 | The canopy fits the wind profile: the trunk space ends above the understory, otherwise DHSVM stops; every height is above 0; and the wind reference height is above the canopy | L0/L1/L2 | `canopy-height-cm` |
 | DHSVM-VEG-007 | With `Canopy Gapping`, every gap fits into its cell, and the gap map holds diameters in metres. DHSVM crashes on a larger one. A map of ones and zeros gives gaps of 1 m, which do next to nothing | L1/L2 | `gap-wider-than-its-cell` |
 
-Levels: L0 = DHSVM stops with an error; L1 = DHSVM accepts the input but results
-are wrong, the input is silently changed, or the run crashes; L2 = physical
-plausibility. A rule that spans levels marks each finding with its own level
-(`level` in the JSON report). Run `wader rules` for the evidence behind each rule.
+Levels: L0 = the model stops with an error; L1 = the model accepts the input but
+results are wrong, the input is silently changed, or the run crashes; L2 =
+physical plausibility. A rule that spans levels marks each finding with its own
+level (`level` in the JSON report). Run `wader rules` for the evidence behind each
+rule.
 
 What wader adds lies mostly in L1. Each line below was reproduced by running
 DHSVM `e6f333d` on the Chiwawa case with one thing changed
@@ -215,12 +224,54 @@ number for number, but for one column that an older DHSVM wrote in another unit
 The output that comes with it shows what RUN-003 is about: its three
 `saturation_extent.txt` hold 10, 8 and 9 runs, one after the other.
 
+## Rules for EF5
+
+| ID | What it checks | Level | Caught mutations |
+|---|---|---|---|
+| EF5-MET-001 | EF5 finds a file of rain and one of evapotranspiration for every time step, and one of temperature if it has a snow model. For a file that is missing, or that it cannot read, it takes 0 and goes on. The time in a name is the end of the interval | L0/L1 | `missing-rain-file`, `missing-pet-file`, `rain-named-after-the-beginning` |
+| EF5-NET-001 | EF5 reads the flow directions in the coding in which they are written, and every cell that the flow accumulation has above a gauge leads to it. EF5 computes no other cells. The gauges are on cells with a value, and the flow accumulation makes room for all cells, otherwise EF5 crashes | L0/L1 | `grass-directions`, `whitebox-directions`, `hole-in-the-directions` |
+| EF5-PAR-001 | The parameters are in EF5's units (`IM` in percent as a number alone, and a share of 1 as its product with a grid; `ISU` in mm per second), none has an impossible value, and each one has an effect. EF5 replaces some impossible values without saying so, and uses no grid for `IWU`, `IGW` and `ISU` | L0/L1/L2 | `impervious-grid-in-percent`, `impervious-share-as-number`, `soil-water-as-grid`, `interflow-in-mm`, `soil-capacity-in-m`, `conductivity-in-m-per-s`, `whole-capacity-beside-a-grid` |
+
+EF5 ends with exit status 1 only if it refuses its control file. Whatever goes
+wrong after that, the exit status is 0, unless it crashes. Each line below was
+reproduced by running EF5 `ac5b513` on ten days of Camp Branch, a basin of 3.4
+km², with one thing changed (`tests/test_ef5_runs.py`). As it is, the outlet has
+3.91 mm of flow in these days.
+
+| Input | EF5 | wader |
+|---|---|---|
+| The flow directions are in the codes of GRASS (1 for north-east), with `ESRIDDM=false`, for EF5's own codes (1 for east) | exit 0, no flow: it finds 1 of 4,276 cells | NET-001 |
+| The flow directions are in the codes of WhiteboxTools, with `ESRIDDM=true` | exit 0, no flow; both codings have the powers of 2 from 1 to 128 | NET-001 |
+| One cell of the main stem has no direction | exit 0, 1.08 mm; the 3,194 cells that drain through it are left out | NET-001 |
+| The flow accumulation is in km², or does not count the cell itself while `SELFFAM=true` | a crash without a message | NET-001 |
+| The rain file of the wettest hour is missing | exit 0, 3.05 mm; `missingQPE` in `results.json` is 1 | MET-001 |
+| One file of evapotranspiration is missing | exit 0, 3.92 mm; `missingQPE` is 0, and only a line of the log names the file | MET-001 |
+| The rain files are named after the beginning of their hours | exit 0, 3.94 mm; all rain comes an hour early, and the last file is missing | MET-001 |
+| `IM=1` with a grid of 10 for 10% of impervious area | exit 0, 45.1 mm, as if all of the basin were impervious; with the 10% that are meant 7.97 mm | PAR-001 |
+| `IWU=1` with a grid of 50 for 50% of soil water at the start | exit 0, 1.04 mm, as with dry soil: EF5 uses neither the grid nor the number | PAR-001 |
+| `ISU=1` for 1 mm of interflow at the start | exit 0, 635 mm: EF5 takes it for mm per second | PAR-001 |
+| `WM` is in metres | exit 0, 7.92 mm | PAR-001 |
+| `FC` is in metres per second | exit 0, 22.2 mm; the peak is over 14 times as high | PAR-001 |
+| `KE=0,8`, with a comma | exit 0, 4.34 mm: EF5 reads 0, so there is no evapotranspiration | PAR-001 |
+| `TH` is larger than any flow accumulation | exit 0, no flow: without a channel EF5 loses all interflow | PAR-001 |
+
+wader reads the control file, the grids and the flow directions with its own
+port of EF5's code, and the tests compare it with EF5: with its own parser on
+damaged control files, with its readers on GeoTIFFs of every kind, and with its
+search for cells and its choice of files on random terrains and clocks. Rules on
+the flow accumulation, the weather grids themselves, the parameter grids, the
+states and the options are still to come. The parameters of the Sacramento,
+HyMOD and HP models and of the snow model are not looked at yet.
+
 ## Reference cases and data
 
 Reference data are not redistributed: DHSVM-PNNL has no license file at the
 commit used here, and the license that upstream added on 2026-12-19 does not
-mention the test cases. Scripts fetch what is needed from upstream into a local
-cache (`${WADER_CACHE:-~/.cache/wader}`):
+mention the test cases. The one exception is the case for EF5,
+[cases/camp_branch](cases/camp_branch/README.md): it was made for these tests
+from public data, there is no place to fetch it from, and it is small. Scripts
+fetch what is needed from upstream into a local cache
+(`${WADER_CACHE:-~/.cache/wader}`):
 
 ```bash
 scripts/build_dhsvm.sh                 # serial DHSVM at e6f333d -> ~/.cache/wader/dhsvm/e6f333d/bin/DHSVM
@@ -228,6 +279,9 @@ python cases/chiwawa/fetch.py          # TestCase/Chiwawa, only the forcing file
 python cases/chiwawa/run.py            # run DHSVM on Chiwawa for one month
 python cases/lawler/fetch.py           # TestCase/Lawler, 6 MB
 python cases/lawler/run.py             # run DHSVM on Lawler and compare with PNNL's output
+
+bash scripts/build_ef5.sh              # EF5 at ac5b513 -> ~/.cache/wader/ef5/ac5b513/bin/ef5
+python cases/camp_branch/make.py DIR   # the case for EF5, from this repository
 ```
 
 ## Demo: a reversed network that DHSVM runs and wader catches
@@ -261,7 +315,7 @@ hydrograph is unaffected. Two one-month runs that differ only in that field
 
 ```bash
 pytest                                  # unit tests (synthetic cases)
-WADER_REQUIRE_CASES=1 pytest            # also require both reference cases and DHSVM
+WADER_REQUIRE_CASES=1 pytest            # also require the reference cases, DHSVM and EF5
 ruff check .
 ```
 

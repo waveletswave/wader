@@ -1,1 +1,1 @@
-"""Model plugins. DHSVM is the first."""
+"""Model plugins: DHSVM and EF5."""

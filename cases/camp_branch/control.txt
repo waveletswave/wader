@@ -1,0 +1,349 @@
+# camp_branch: input of EF5, CREST with kinematic wave routing, written by casewright 0.1.0.dev0.
+# Start EF5 in the folder of this file: ef5 control.txt
+# Times are UTC. The time in the name of a grid is the end of its step.
+# The parameters are not calibrated. Where they come from stands beside them.
+# EF5 adds to output/discharge.csv: remove it before you run again.
+
+[Basic]
+DEM=terrain/dem.asc                     # elevation, m
+DDM=terrain/ddm.asc                     # flow direction
+FAM=terrain/fam.asc                     # cells that drain through a cell
+PROJ=LAEA                               # lengths from the cells, 28.1577 m wide; the grid is EPSG:32617
+ESRIDDM=true                            # the codes are those of ESRI
+SELFFAM=true                            # a cell counts itself
+
+[PrecipForcing precip]
+TYPE=TIF
+UNIT=mm/h
+FREQ=1h                                 # a grid for each step
+LOC=precip
+NAME=precip_YYYYMMDDHH.tif              # precipitation
+
+[PETForcing pet]
+TYPE=TIF
+UNIT=mm/h
+FREQ=1h                                 # a grid for each step
+LOC=pet
+NAME=pet_YYYYMMDDHH.tif                 # reference evapotranspiration
+
+[Gauge outlet]
+CELLX=69                                # column, from 0
+CELLY=69                                # row, from 0
+OUTPUTTS=true                           # output/ts.outlet.crest.csv
+WANTCO=true                             # in output/discharge.csv
+
+[Gauge reach_1]
+CELLX=54                                # column, from 0
+CELLY=13                                # row, from 0
+OUTPUTTS=false
+WANTCO=true                             # in output/discharge.csv
+
+[Gauge reach_2]
+CELLX=55                                # column, from 0
+CELLY=13                                # row, from 0
+OUTPUTTS=false
+WANTCO=true                             # in output/discharge.csv
+
+[Gauge reach_3]
+CELLX=65                                # column, from 0
+CELLY=20                                # row, from 0
+OUTPUTTS=false
+WANTCO=true                             # in output/discharge.csv
+
+[Gauge reach_4]
+CELLX=64                                # column, from 0
+CELLY=20                                # row, from 0
+OUTPUTTS=false
+WANTCO=true                             # in output/discharge.csv
+
+[Gauge reach_5]
+CELLX=60                                # column, from 0
+CELLY=19                                # row, from 0
+OUTPUTTS=false
+WANTCO=true                             # in output/discharge.csv
+
+[Gauge reach_6]
+CELLX=32                                # column, from 0
+CELLY=21                                # row, from 0
+OUTPUTTS=false
+WANTCO=true                             # in output/discharge.csv
+
+[Gauge reach_7]
+CELLX=61                                # column, from 0
+CELLY=26                                # row, from 0
+OUTPUTTS=false
+WANTCO=true                             # in output/discharge.csv
+
+[Gauge reach_8]
+CELLX=65                                # column, from 0
+CELLY=21                                # row, from 0
+OUTPUTTS=false
+WANTCO=true                             # in output/discharge.csv
+
+[Gauge reach_9]
+CELLX=31                                # column, from 0
+CELLY=21                                # row, from 0
+OUTPUTTS=false
+WANTCO=true                             # in output/discharge.csv
+
+[Gauge reach_10]
+CELLX=21                                # column, from 0
+CELLY=30                                # row, from 0
+OUTPUTTS=false
+WANTCO=true                             # in output/discharge.csv
+
+[Gauge reach_11]
+CELLX=21                                # column, from 0
+CELLY=31                                # row, from 0
+OUTPUTTS=false
+WANTCO=true                             # in output/discharge.csv
+
+[Gauge reach_12]
+CELLX=66                                # column, from 0
+CELLY=42                                # row, from 0
+OUTPUTTS=false
+WANTCO=true                             # in output/discharge.csv
+
+[Gauge reach_13]
+CELLX=36                                # column, from 0
+CELLY=38                                # row, from 0
+OUTPUTTS=false
+WANTCO=true                             # in output/discharge.csv
+
+[Gauge reach_14]
+CELLX=67                                # column, from 0
+CELLY=42                                # row, from 0
+OUTPUTTS=false
+WANTCO=true                             # in output/discharge.csv
+
+[Gauge reach_15]
+CELLX=37                                # column, from 0
+CELLY=39                                # row, from 0
+OUTPUTTS=false
+WANTCO=true                             # in output/discharge.csv
+
+[Gauge reach_16]
+CELLX=67                                # column, from 0
+CELLY=49                                # row, from 0
+OUTPUTTS=false
+WANTCO=true                             # in output/discharge.csv
+
+[Gauge reach_17]
+CELLX=66                                # column, from 0
+CELLY=55                                # row, from 0
+OUTPUTTS=false
+WANTCO=true                             # in output/discharge.csv
+
+[Gauge reach_18]
+CELLX=40                                # column, from 0
+CELLY=64                                # row, from 0
+OUTPUTTS=false
+WANTCO=true                             # in output/discharge.csv
+
+[Gauge reach_19]
+CELLX=40                                # column, from 0
+CELLY=65                                # row, from 0
+OUTPUTTS=false
+WANTCO=true                             # in output/discharge.csv
+
+[Gauge reach_20]
+CELLX=56                                # column, from 0
+CELLY=69                                # row, from 0
+OUTPUTTS=false
+WANTCO=true                             # in output/discharge.csv
+
+[Gauge reach_21]
+CELLX=59                                # column, from 0
+CELLY=19                                # row, from 0
+OUTPUTTS=false
+WANTCO=true                             # in output/discharge.csv
+
+[Gauge reach_22]
+CELLX=64                                # column, from 0
+CELLY=21                                # row, from 0
+OUTPUTTS=false
+WANTCO=true                             # in output/discharge.csv
+
+[Gauge reach_23]
+CELLX=45                                # column, from 0
+CELLY=37                                # row, from 0
+OUTPUTTS=false
+WANTCO=true                             # in output/discharge.csv
+
+[Gauge reach_24]
+CELLX=36                                # column, from 0
+CELLY=37                                # row, from 0
+OUTPUTTS=false
+WANTCO=true                             # in output/discharge.csv
+
+[Gauge reach_25]
+CELLX=66                                # column, from 0
+CELLY=43                                # row, from 0
+OUTPUTTS=false
+WANTCO=true                             # in output/discharge.csv
+
+[Gauge reach_26]
+CELLX=56                                # column, from 0
+CELLY=68                                # row, from 0
+OUTPUTTS=false
+WANTCO=true                             # in output/discharge.csv
+
+[Gauge reach_27]
+CELLX=61                                # column, from 0
+CELLY=23                                # row, from 0
+OUTPUTTS=false
+WANTCO=true                             # in output/discharge.csv
+
+[Gauge reach_28]
+CELLX=63                                # column, from 0
+CELLY=23                                # row, from 0
+OUTPUTTS=false
+WANTCO=true                             # in output/discharge.csv
+
+[Gauge reach_29]
+CELLX=37                                # column, from 0
+CELLY=38                                # row, from 0
+OUTPUTTS=false
+WANTCO=true                             # in output/discharge.csv
+
+[Gauge reach_30]
+CELLX=67                                # column, from 0
+CELLY=67                                # row, from 0
+OUTPUTTS=false
+WANTCO=true                             # in output/discharge.csv
+
+[Gauge reach_31]
+CELLX=62                                # column, from 0
+CELLY=26                                # row, from 0
+OUTPUTTS=false
+WANTCO=true                             # in output/discharge.csv
+
+[Gauge reach_32]
+CELLX=45                                # column, from 0
+CELLY=38                                # row, from 0
+OUTPUTTS=false
+WANTCO=true                             # in output/discharge.csv
+
+[Gauge reach_33]
+CELLX=65                                # column, from 0
+CELLY=40                                # row, from 0
+OUTPUTTS=false
+WANTCO=true                             # in output/discharge.csv
+
+[Gauge reach_34]
+CELLX=64                                # column, from 0
+CELLY=40                                # row, from 0
+OUTPUTTS=false
+WANTCO=true                             # in output/discharge.csv
+
+[Gauge reach_35]
+CELLX=65                                # column, from 0
+CELLY=43                                # row, from 0
+OUTPUTTS=false
+WANTCO=true                             # in output/discharge.csv
+
+[Gauge reach_36]
+CELLX=66                                # column, from 0
+CELLY=49                                # row, from 0
+OUTPUTTS=false
+WANTCO=true                             # in output/discharge.csv
+
+[Gauge reach_37]
+CELLX=67                                # column, from 0
+CELLY=55                                # row, from 0
+OUTPUTTS=false
+WANTCO=true                             # in output/discharge.csv
+
+[Gauge reach_38]
+CELLX=68                                # column, from 0
+CELLY=66                                # row, from 0
+OUTPUTTS=false
+WANTCO=true                             # in output/discharge.csv
+
+[Basin basin]
+GAUGE=outlet
+GAUGE=reach_1
+GAUGE=reach_2
+GAUGE=reach_3
+GAUGE=reach_4
+GAUGE=reach_5
+GAUGE=reach_6
+GAUGE=reach_7
+GAUGE=reach_8
+GAUGE=reach_9
+GAUGE=reach_10
+GAUGE=reach_11
+GAUGE=reach_12
+GAUGE=reach_13
+GAUGE=reach_14
+GAUGE=reach_15
+GAUGE=reach_16
+GAUGE=reach_17
+GAUGE=reach_18
+GAUGE=reach_19
+GAUGE=reach_20
+GAUGE=reach_21
+GAUGE=reach_22
+GAUGE=reach_23
+GAUGE=reach_24
+GAUGE=reach_25
+GAUGE=reach_26
+GAUGE=reach_27
+GAUGE=reach_28
+GAUGE=reach_29
+GAUGE=reach_30
+GAUGE=reach_31
+GAUGE=reach_32
+GAUGE=reach_33
+GAUGE=reach_34
+GAUGE=reach_35
+GAUGE=reach_36
+GAUGE=reach_37
+GAUGE=reach_38
+
+[CrestParamSet crest]
+GAUGE=outlet                            # and all that is upstream of it
+WM=1                                    # mm, the most water that plants can take from the soil
+WM_GRID=parameters/wm.tif               # times this; derived: (field capacity - wilting point) x thickness of the soil layers
+B=1                                     # exponent of the infiltration curve
+B_GRID=parameters/b.tif                 # times this; derived: 1 / pore size distribution, the mean of the soil layers
+IM=0                                    # %, share that is impervious; configuration
+KE=1                                    # times the reference evapotranspiration; configuration
+FC=1                                    # mm h-1, the most runoff that becomes interflow
+FC_GRID=parameters/fc.tif               # times this; derived: vertical conductivity of the soil layers, one below the other
+IWU=50                                  # %, water in the soil at the start, of wm; configuration
+
+[KWParamSet kw]
+GAUGE=outlet                            # and all that is upstream of it
+UNDER=1                                 # m s-1, speed of the interflow on a slope of 1
+UNDER_GRID=parameters/under.tif         # times this; derived: with leaki, Darcy's speed: the lateral conductivity, the mean over the soil depth, x slope / (porosity - field capacity), 0.425 to 18.6 m a day
+LEAKI=1                                 # share of the interflow that moves in a step
+LEAKI_GRID=parameters/leaki.tif         # times this; derived: the share that this speed brings to the next cell in a step of 1:00:00
+TH=1                                    # a channel where more cells than this drain through
+TH_GRID=parameters/th.tif               # times this; the channel cells of the network
+ISU=0                                   # interflow at the start; no interflow at the start
+ALPHA=1                                 # m2 (m3 s-1)-beta, area of the water in a channel at 1 m3/s
+ALPHA_GRID=parameters/alpha.tif         # times this; derived: Manning's equation with the width, the roughness and the slope of the reach
+BETA=0.6                                # exponent of that area; derived: Manning's equation
+ALPHA0=1                                # m (m2 s-1)-0.6, depth of the water on the ground at 1 m2/s
+ALPHA0_GRID=parameters/alpha0.tif       # times this; derived: Manning's equation with the slope of the cell and the overland roughness 0.1 for deciduous_forest, 0.1 for mixed_forest, 0.17 for grassland, 0.17 for pasture
+
+[Task run]
+STYLE=SIMU
+MODEL=CREST                             # without snow
+ROUTING=KW
+BASIN=basin
+PRECIP=precip
+PET=pet
+OUTPUT=output/
+PARAM_SET=crest
+ROUTING_PARAM_SET=kw
+TIMESTEP=1h
+TIME_BEGIN=201704010500                 # where the first step begins
+TIME_END=201704110500                   # where the last step ends
+CO_FILE=output/discharge.csv            # m3/s, of every gauge
+STATES=states                           # EF5 starts from the state of TIME_BEGIN there, if there is one
+TIME_STATE=201704110500                 # and leaves that of this time
+
+[Execute]
+TASK=run

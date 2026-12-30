@@ -1,6 +1,6 @@
 """Rule metadata, findings, results, and the rule registry.
 
-Every rule carries the evidence for the DHSVM (or other model) behaviour it
+Every rule carries the evidence for the behaviour of the model that it
 relies on. Each piece of evidence states where it comes from and how well it
 is established, using the four statuses of the project brief:
 
@@ -15,6 +15,7 @@ from __future__ import annotations
 import enum
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 
@@ -43,8 +44,8 @@ class Outcome(enum.StrEnum):
 
 
 LEVELS = {
-    "L0": "DHSVM itself stops with an error",
-    "L1": "DHSVM accepts the input but results are wrong, input is silently changed, "
+    "L0": "the model itself stops with an error",
+    "L1": "the model accepts the input but results are wrong, input is silently changed, "
     "or the run crashes",
     "L2": "physical plausibility",
 }
@@ -113,6 +114,19 @@ class NotApplicable(Exception):
 
 class InputProblem(Exception):
     """Raised by a check when the input it needs cannot be read."""
+
+
+class MutationError(Exception):
+    """Raised by a mutation operator that does not fit a setup."""
+
+
+def spare(own: Iterable[Path], targets: Iterable[Path]) -> None:
+    """Raise ``MutationError`` if a mutant would be written over a file of the setup itself."""
+    places = {path.parent.resolve() / path.name for path in own}
+    for target in targets:
+        if target.parent.resolve() / target.name in places:
+            raise MutationError(f"{target} is a file of the setup itself; choose another output "
+                                "directory")
 
 
 @dataclass

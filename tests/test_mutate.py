@@ -56,6 +56,21 @@ def test_topology_mutations_stay_readable_and_routable(synthetic, tmp_path, name
     assert m.downstream == net.intended_downstream()
 
 
+def test_a_mutant_never_takes_the_place_of_a_file_of_the_setup(synthetic):
+    """The folder of the stream files as output directory: the reversed network would replace the
+    one that it is made of."""
+    path, work = synthetic
+    before = {p: p.read_bytes() for p in (work / "input").iterdir()}
+    case = DhsvmCase(path, work)
+    with pytest.raises(MutationError, match="stream.network.dat is a file of the setup itself"):
+        mutate_case(case, "reverse-network", work / "input")
+    assert {p: p.read_bytes() for p in (work / "input").iterdir()} == before
+    # so would the INPUT of a mutant of a mutant
+    mutant, _ = mutate_case(case, "cycle", work / "mutants")
+    with pytest.raises(MutationError, match="INPUT.cycle is a file of the setup itself"):
+        mutate_case(DhsvmCase(mutant, work), "cycle", work / "mutants")
+
+
 @pytest.mark.parametrize("name", sorted(MUTATIONS))
 def test_a_mutant_differs_only_in_what_it_names(synthetic, short_tmp, name):
     path, work = synthetic

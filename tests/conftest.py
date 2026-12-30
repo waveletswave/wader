@@ -1,7 +1,9 @@
-"""Shared fixtures: a small synthetic DHSVM case, the fetched Chiwawa and Lawler cases, DHSVM.
+"""Shared fixtures: a small synthetic DHSVM case, the fetched Chiwawa and Lawler cases, DHSVM; and
+the setups of EF5, with EF5 itself (``ef5_setups.py`` has what they are made of).
 
 Tests that need fetched data or a DHSVM executable skip when these are missing,
-unless WADER_REQUIRE_CASES=1 (set in CI), in which case they fail.
+unless WADER_REQUIRE_CASES=1 (set in CI), in which case they fail. Those that need
+EF5 build it then.
 """
 
 from __future__ import annotations
@@ -20,8 +22,9 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from ef5_setups import build_reader, make_camp_branch, small_case
 
-from wader.cache import chiwawa_dir, dhsvm_executable, lawler_dir
+from wader.cache import chiwawa_dir, dhsvm_executable, ef5_executable, lawler_dir
 from wader.core import Severity
 from wader.models import dhsvm
 from wader.models.dhsvm.config import DhsvmConfig
@@ -439,6 +442,63 @@ def dhsvm_bin() -> Path:
     if exe is None or not exe.is_file():
         _missing("a DHSVM executable (scripts/build_dhsvm.sh or WADER_DHSVM)")
     return exe
+
+
+# ----------------------------------------------------------------------- EF5
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """A test that uses EF5 is one of those that need fetched data, whether it says so or not."""
+    for item in items:
+        if {"ef5_bin", "ef5_reads"} & set(getattr(item, "fixturenames", ())):
+            item.add_marker("ef5")
+            item.add_marker("case_data")
+
+
+@pytest.fixture(scope="session")
+def ef5_bin() -> Path:
+    """The EF5 executable. Tests that must not skip build it, in half a minute."""
+    exe = ef5_executable()
+    if exe is None or not exe.is_file():
+        if not _require():
+            _missing("an EF5 executable (scripts/build_ef5.sh or WADER_EF5)")
+        done = subprocess.run(["bash", str(REPO / "scripts" / "build_ef5.sh")], check=True,
+                              stdout=subprocess.PIPE, text=True)
+        exe = Path(done.stdout.splitlines()[-1])
+    return exe
+
+
+@pytest.fixture(scope="session")
+def ef5_reads(ef5_bin: Path, tmp_path_factory) -> Path:
+    """The program of ``ef5_reads.cpp``, which calls the readers of EF5 without the model."""
+    return build_reader(ef5_bin, tmp_path_factory.mktemp("ef5_reads") / "ef5_reads")
+
+
+@pytest.fixture(scope="session")
+def _camp_branch(tmp_path_factory) -> Path:
+    return make_camp_branch(tmp_path_factory.mktemp("camp_branch"))
+
+
+@pytest.fixture
+def camp_branch(_camp_branch: Path, tmp_path: Path) -> Path:
+    """The control file of Camp Branch in a folder of the test's own. The grids are links to one
+    copy, so a test may change the control file and the output, and has to replace a grid."""
+    work = tmp_path / "camp_branch"
+    work.mkdir()
+    for path in sorted(_camp_branch.parent.rglob("*")):
+        target = work / path.relative_to(_camp_branch.parent)
+        if path.is_dir():
+            target.mkdir(parents=True)
+        elif path.name == "control.txt":
+            target.write_bytes(path.read_bytes())
+        else:
+            target.symlink_to(path)
+    return work / "control.txt"
+
+
+@pytest.fixture
+def small_ef5(tmp_path: Path) -> Path:
+    """The control file of the small EF5 case, in the folder where EF5 is started."""
+    return small_case(tmp_path / "small")
 
 
 # ------------------------------------------------- DHSVM on the synthetic case

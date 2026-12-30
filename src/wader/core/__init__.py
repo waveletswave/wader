@@ -6,6 +6,7 @@ from wader.core.rules import (
     Evidence,
     Finding,
     InputProblem,
+    MutationError,
     NotApplicable,
     Outcome,
     RuleInfo,
@@ -16,6 +17,7 @@ from wader.core.rules import (
     registered_rules,
     run_rule,
     select_rules,
+    spare,
 )
 
 __all__ = [
@@ -23,6 +25,7 @@ __all__ = [
     "Evidence",
     "Finding",
     "InputProblem",
+    "MutationError",
     "NotApplicable",
     "Outcome",
     "Report",
@@ -34,4 +37,5 @@ __all__ = [
     "registered_rules",
     "run_rule",
     "select_rules",
+    "spare",
 ]

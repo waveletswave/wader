@@ -1,0 +1,49 @@
+routing: pyflwdir 0.6.0
+basin: 4276 cells, 3.39 km2; the polygon has 3.44 km2, overlap 97.1%
+network: 39 reaches, 284 channel cells
+outlet of reach 39: row 88 column 88, x 268520.3 y 3894493.6, 826.68 m, 3.390 km2
+channels: bank height 0.11 to 0.37 m, slope 0.11984 to 0.59586
+note: 22 reaches drain less or more than the data behind the hydraulic geometry (0.2 to 2435 km2); their size is extrapolated
+soil: 1 class from SOLUS100, fetched on 2026-12-28 and kept in WORK/cache; of the basin sandy_loam 100.0%; layers 0.1, 0.3, 0.6 m
+note: of the 339 cells of SOLUS100 in the basin 17 have no value at 100 cm; there the depth above counts, for the surface the depth below
+note: soil class sandy_loam: all 15 values are defaults of the package, not calibrated for this basin
+soil depth: PNNL's formula with 2 to 6 m; in the basin 2.00 to 3.55 m, median 2.34 m
+soil depth: of the basin cells 30.1% are at or above 30 degrees and 5.7% at or above 1500 m, where the terms of the formula end
+cut depth: 0.95 x soil depth in 284 channel cells, 1.94 to 3.14 m
+vegetation: 4 classes from Annual NLCD, the land cover of 2016, fetched on 2026-12-28 and kept in WORK/cache; of the basin deciduous_forest 68.1%, mixed_forest 30.4%, grassland 1.5%, pasture less than 0.1%
+note: vegetation classes deciduous_forest, mixed_forest, grassland, pasture: every value is a default of the package, not calibrated for this basin
+forcing: 10 cells of AORC v1.1 serve the basin; 240 intervals of 60 minutes, stamped with the end of the interval on a clock of UTC
+forcing: AORC v1.1, fetched on 2026-12-28 and kept in WORK/cache; AORC names no elevation, and a cell has the mean of the DEM over it, 890 to 1,507 m
+note: the DEM covers 1 of the 10 cells of AORC only in part, down to 81%; such a cell has the mean elevation of that part. A DEM that reaches 1 km beyond the basin covers them whole
+note: the terrain of AORC is not that of the DEM: by its pressure, the heights of the cells differ by 165 m (standard deviation), up to 280 m. From 2016 on AORC comes from a grid of 2.5 km, with a smoother terrain. Where the land is lower than that, in a valley, the temperature is too low, and on a ridge it is too high, by 0.3 to 0.7 degC for each 100 m. No number is changed for it
+note: 1.0% of the humidity of AORC lies above saturation at the temperature and the pressure that AORC gives, up to 102%; it counts as 100%
+forcing: 0.0% of the records with shortwave at cell_0_1 lie above the top of the atmosphere; the mean day is warmest at 14 to 15 h solar time
+forcing: means over the period, 10 days
+  air temperature: 7.92 to 9.48 degC
+  wind speed: 6.82 to 7.01 m s-1
+  relative humidity: 64.6 to 67.7 %
+  shortwave: 219 to 220 W m-2, 55.1 to 55.4 % of what reaches the top of the atmosphere
+  longwave: 262 to 270 W m-2
+  precipitation: 45.6 to 47.5 mm in all
+reference evapotranspiration: 26.6 to 28.7 mm in the period, for short grass, by the hourly equation of ASCE; intervals below 0, dew of 0.1 to 0.3 mm, count as 0
+EF5's parameters, not calibrated:
+  wm: 123 mm, derived: (field capacity - wilting point) x thickness of the soil layers
+  b: 4.739, derived: 1 / pore size distribution, the mean of the soil layers
+  im: 0 %, configuration
+  ke: 1, configuration
+  fc: 18.83 mm h-1, derived: vertical conductivity of the soil layers, one below the other
+  iwu: 50 %, configuration
+  under: 0.00798 to 0.04146 m s-1, derived: with leaki, Darcy's speed: the lateral conductivity, the mean over the soil depth, x slope / (porosity - field capacity), 0.425 to 18.6 m a day
+  leaki: 0.0006291 to 0.02582, derived: the share that this speed brings to the next cell in a step of 1:00:00
+  alpha: 0.1897 to 1 m2 (m3 s-1)-beta, derived: Manning's equation with the width, the roughness and the slope of the reach
+  beta: 0.6, derived: Manning's equation
+  alpha0: 0.248 to 0.6837 m (m2 s-1)-0.6, derived: Manning's equation with the slope of the cell and the overland roughness 0.1 for deciduous_forest, 0.1 for mixed_forest, 0.17 for grassland, 0.17 for pasture
+note: EF5 gets no snow model, so all precipitation is rain; 0.6% of the precipitation of the period falls at 1 degC or below
+cold start: the soil holds 50% of wm, and there is no water on the ground or in the channels
+wrote WORK/case/out/standard_case
+wrote WORK/case/out/ef5
+start EF5 in that folder: ef5 control.txt
+
+real	0m3.207s
+user	0m2.922s
+sys	0m0.212s
